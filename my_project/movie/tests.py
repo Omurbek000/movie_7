@@ -473,3 +473,215 @@ class DirectorActorGenreAPITest(APITestCase):
             'genre_name': 'Новый жанр'
         })
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+
+# ==================== ТЕСТЫ БЕЗОПАСНОСТИ ====================
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class ProContentTest(APITestCase):
+    """Pro/Simple ограничение контента: pro-фильмы видят только Pro-пользователи"""
+
+    def setUp(self):
+        self.simple_user = Profile.objects.create_user(
+            username='simple', password='simple123', status='simple'
+        )
+        self.pro_user = Profile.objects.create_user(
+            username='pro', password='pro123', status='pro'
+        )
+        self.simple_refresh = RefreshToken.for_user(self.simple_user)
+        self.pro_refresh = RefreshToken.for_user(self.pro_user)
+        self.simple_movie = Movie.objects.create(
+            movie_name='Простой фильм', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='simple.jpg', status_movie='simple'
+        )
+        self.pro_movie = Movie.objects.create(
+            movie_name='Про фильм', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='pro.jpg', status_movie='pro'
+        )
+
+    def test_anonymous_list_hides_pro(self):
+        response = self.client.get('/en/movie/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        names = [m['movie_name'] for m in response.data['results']]
+        self.assertIn('Простой фильм', names)
+        self.assertNotIn('Про фильм', names)
+
+    def test_simple_user_list_hides_pro(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}')
+        response = self.client.get('/en/movie/')
+        names = [m['movie_name'] for m in response.data['results']]
+        self.assertNotIn('Про фильм', names)
+
+    def test_pro_user_list_sees_all(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}')
+        response = self.client.get('/en/movie/')
+        names = [m['movie_name'] for m in response.data['results']]
+        self.assertIn('Простой фильм', names)
+        self.assertIn('Про фильм', names)
+
+    def test_anonymous_pro_detail_forbidden(self):
+        response = self.client.get(f'/en/movie/{self.pro_movie.id}/')
+        self.assertIn(response.status_code, (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+    def test_simple_user_pro_detail_forbidden(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}')
+        response = self.client.get(f'/en/movie/{self.pro_movie.id}/')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_pro_user_pro_detail_ok(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}')
+        response = self.client.get(f'/en/movie/{self.pro_movie.id}/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_anonymous_simple_detail_ok(self):
+        response = self.client.get(f'/en/movie/{self.simple_movie.id}/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class RatingOwnershipTest(APITestCase):
+    """Пользователь может менять/удалять только свои отзывы"""
+
+    def setUp(self):
+        self.user_a = Profile.objects.create_user(username='aa', password='aaa123')
+        self.user_b = Profile.objects.create_user(username='bb', password='bbb123')
+        self.movie = Movie.objects.create(
+            movie_name='Фильм', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='m.jpg'
+        )
+        self.rating = Rating.objects.create(
+            user=self.user_a, movie=self.movie, stars=8, text='Отзыв A'
+        )
+        self.refresh_b = RefreshToken.for_user(self.user_b)
+
+    def test_cannot_update_others_rating(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh_b.access_token}')
+        response = self.client.patch(f'/en/rating/{self.rating.id}/', {'text': 'Хакнул'})
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_cannot_delete_others_rating(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh_b.access_token}')
+        response = self.client.delete(f'/en/rating/{self.rating.id}/')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(Rating.objects.filter(id=self.rating.id).exists())
+
+    def test_owner_can_update_own_rating(self):
+        refresh_a = RefreshToken.for_user(self.user_a)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh_a.access_token}')
+        response = self.client.patch(f'/en/rating/{self.rating.id}/', {'text': 'Обновил'})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.rating.refresh_from_db()
+        self.assertEqual(self.rating.text, 'Обновил')
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class ProfileStatusTest(APITestCase):
+    """Пользователь не может сам повысить себе статус до pro"""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='upgrader', password='upgrade123'
+        )
+        self.refresh = RefreshToken.for_user(self.user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+
+    def test_cannot_self_upgrade_to_pro(self):
+        response = self.client.patch(f'/en/user/{self.user.id}/', {'status': 'pro'})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.status, 'simple')
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class FavoriteOwnershipTest(APITestCase):
+    """Фильмы нельзя добавить в чужое избранное"""
+
+    def setUp(self):
+        self.user_a = Profile.objects.create_user(username='fa', password='faa123')
+        self.user_b = Profile.objects.create_user(username='fb', password='fbb123')
+        self.movie = Movie.objects.create(
+            movie_name='Фильм', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='m.jpg'
+        )
+        self.fav_b = Favorite.objects.create(user=self.user_b)
+        self.refresh_a = RefreshToken.for_user(self.user_a)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh_a.access_token}')
+
+    def test_favorite_movie_bound_to_own_favorite(self):
+        response = self.client.post('/en/favorite_movie/', {
+            'favorite': self.fav_b.id,
+            'movie': self.movie.id
+        })
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        fav_movie = FavoriteMovie.objects.get()
+        self.assertEqual(fav_movie.favorite.user, self.user_a)
+
+    def test_cannot_reassign_favorite(self):
+        own_fav = Favorite.objects.create(user=self.user_a)
+        fav_movie = FavoriteMovie.objects.create(favorite=own_fav, movie=self.movie)
+        response = self.client.patch(f'/en/favorite_movie/{fav_movie.id}/', {
+            'favorite': self.fav_b.id
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        fav_movie.refresh_from_db()
+        self.assertEqual(fav_movie.favorite.user, self.user_a)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class PasswordValidationTest(APITestCase):
+    """Слабые пароли отклоняются при регистрации"""
+
+    def test_weak_password_rejected(self):
+        response = self.client.post('/en/register/', {
+            'username': 'weakuser',
+            'email': 'weak@test.com',
+            'password': '123',
+            'first_name': 'Слабый',
+            'last_name': 'Пароль',
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Profile.objects.filter(username='weakuser').exists())
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class YearFilterTest(APITestCase):
+    """Фильтры по году работают по компоненту года"""
+
+    def setUp(self):
+        self.movie_2020 = Movie.objects.create(
+            movie_name='Фильм 2020', year=date(2020, 5, 5),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='m2020.jpg', status_movie='simple'
+        )
+        self.movie_2022 = Movie.objects.create(
+            movie_name='Фильм 2022', year=date(2022, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='m2022.jpg', status_movie='simple'
+        )
+
+    def test_year_gt(self):
+        response = self.client.get('/en/movie/?year__gt=2020')
+        names = [m['movie_name'] for m in response.data['results']]
+        self.assertNotIn('Фильм 2020', names)
+        self.assertIn('Фильм 2022', names)
+
+    def test_year_exact(self):
+        response = self.client.get('/en/movie/?year_exact=2020')
+        names = [m['movie_name'] for m in response.data['results']]
+        self.assertEqual(names, ['Фильм 2020'])
+
+    def test_year_lt(self):
+        response = self.client.get('/en/movie/?year__lt=2021')
+        names = [m['movie_name'] for m in response.data['results']]
+        self.assertIn('Фильм 2020', names)
+        self.assertNotIn('Фильм 2022', names)

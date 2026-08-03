@@ -2,6 +2,7 @@ from rest_framework import serializers
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
                      MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
 
@@ -15,6 +16,10 @@ class UserSerializer(serializers.ModelSerializer):
         fields = ['id', 'username', 'email', 'password', 'first_name', 'last_name',
                   'age', 'phone_number', 'status']
         extra_kwargs = {'password': {'write_only': True}}
+
+    def validate_password(self, value):
+        validate_password(value)
+        return value
 
     def create(self, validated_data):
         user = Profile.objects.create_user(**validated_data)
@@ -44,9 +49,7 @@ class LoginSerializer(serializers.Serializer):
         username = data.get('username')
         password = data.get('password')
         user = Profile.objects.filter(username=username).first()
-        if not user:
-            raise serializers.ValidationError("Пользователь с таким username не найден")
-        user = authenticate(username=user.username, password=password)
+        user = authenticate(username=user.username, password=password) if user else None
         if not user:
             raise serializers.ValidationError("Неверные учетные данные")
         return {'user': user}
@@ -87,12 +90,12 @@ class LogoutSerializer(serializers.Serializer):
 # ==================== ПРОФИЛЬ ====================
 
 class ProfileSerializer(serializers.ModelSerializer):
-    """Полный профиль пользователя (CRUD)"""
+    """Полный профиль пользователя (CRUD). status меняет только админ."""
     class Meta:
         model = Profile
         fields = ['id', 'username', 'email', 'first_name', 'last_name',
                   'phone_number', 'age', 'avatar', 'status', 'data_registered']
-        read_only_fields = ['id', 'data_registered']
+        read_only_fields = ['id', 'data_registered', 'status']
 
 
 class ProfileSimpleSerializer(serializers.ModelSerializer):
@@ -217,19 +220,19 @@ class CountryDetailSerializer(serializers.ModelSerializer):
 # ==================== ИЗБРАННОЕ ====================
 
 class FavoriteSerializer(serializers.ModelSerializer):
-    """Списки избранного пользователя"""
+    """Списки избранного пользователя. user всегда присваивается текущему пользователю."""
     class Meta:
         model = Favorite
         fields = ['id', 'user']
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'user']
 
 
 class FavoriteMovieSerializer(serializers.ModelSerializer):
-    """Фильм в избранном"""
+    """Фильм в избранном. favorite всегда присваивается текущему пользователю на бэкенде."""
     class Meta:
         model = FavoriteMovie
         fields = ['id', 'favorite', 'movie']
-        read_only_fields = ['id']
+        read_only_fields = ['id', 'favorite']
 
 
 # ==================== ИСТОРИЯ ====================

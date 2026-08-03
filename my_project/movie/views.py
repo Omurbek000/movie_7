@@ -1,12 +1,12 @@
 from rest_framework import viewsets, generics, permissions, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter, SearchFilter
-from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
                      MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
@@ -45,7 +45,7 @@ class CustomLoginView(TokenObtainPairView):
         serializer = self.get_serializer(data=request.data)
         try:
             serializer.is_valid(raise_exception=True)
-        except Exception:
+        except ValidationError:
             return Response({'detail': 'Неверные учетные данные'}, status=status.HTTP_401_UNAUTHORIZED)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -71,12 +71,17 @@ class LogoutView(APIView):
 # ==================== ПРОФИЛЬ ====================
 
 class ProfileViewSet(viewsets.ModelViewSet):
-    """CRUD профиля текущего пользователя. Другие пользователи не видны."""
+    """CRUD профиля текущего пользователя. Другие пользователи не видны.
+    Создание профилей доступно только через /register/."""
     serializer_class = ProfileSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
         return Profile.objects.filter(id=self.request.user.id)
+
+    def create(self, request, *args, **kwargs):
+        return Response({'detail': 'Регистрация доступна только через /register/.'},
+                        status=status.HTTP_405_METHOD_NOT_ALLOWED)
 
 
 # ==================== СПРАВОЧНИКИ (read-only для всех) ====================
@@ -123,8 +128,8 @@ class GenreViewSet(viewsets.ModelViewSet):
 # ==================== ФИЛЬМЫ ====================
 
 class MovieListAPIView(generics.ListAPIView):
-    """GET /movie/ — список фильмов с фильтрацией, поиском, сортировкой, пагинацией"""
-    queryset = Movie.objects.all()
+    """GET /movie/ — список фильмов с фильтрацией, поиском, сортировкой, пагинацией.
+    Pro-пользователи видят весь контент, Simple/анонимы — только status_movie='simple'."""
     serializer_class = MovieListSerializer
     filter_backends = [DjangoFilterBackend, OrderingFilter, SearchFilter]
     search_fields = ['movie_name', 'descriptions', 'director__director_name', 'actor__actor_name']
@@ -133,12 +138,26 @@ class MovieListAPIView(generics.ListAPIView):
     pagination_class = MoviePagination
     permission_classes = [permissions.AllowAny]
 
+    def get_queryset(self):
+        user = self.request.user
+        queryset = Movie.objects.all()
+        if not (user.is_authenticated and user.status == 'pro'):
+            queryset = queryset.filter(status_movie='simple')
+        return queryset.prefetch_related('country', 'genre')
+
 
 class MovieDetailAPIView(generics.RetrieveAPIView):
-    """GET /movie/{id}/ — детальная информация о фильме"""
+    """GET /movie/{id}/ — детальная информация о фильме.
+    Контент для Pro доступен только Pro-пользователям (CheckStatus)."""
     queryset = Movie.objects.all()
     serializer_class = MovieDetailSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.AllowAny, CheckStatus]
+
+    def get_queryset(self):
+        return Movie.objects.all().prefetch_related(
+            'country', 'genre', 'director', 'actor',
+            'languages', 'moments', 'ratings__user'
+        )
 
 
 class MovieLanguageViewSet(viewsets.ModelViewSet):
@@ -158,10 +177,11 @@ class MomentsViewSet(viewsets.ModelViewSet):
 # ==================== РЕЙТИНГ ====================
 
 class RatingViewSet(viewsets.ModelViewSet):
-    """CRUD отзывов/оценок. Только аутентифицированные. Пользователь видит/меняет свои."""
+    """CRUD отзывов/оценок. Только аутентифицированные для записи.
+    Изменять/удалять отзыв может только его автор (IsOwnerOrReadOnly)."""
     queryset = Rating.objects.all()
     serializer_class = RatingSerializer
-    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    permission_classes = [permissions.IsAuthenticatedOrReadOnly, IsOwnerOrReadOnly]
 
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
@@ -182,12 +202,16 @@ class FavoriteViewSet(viewsets.ModelViewSet):
 
 
 class FavoriteMovieViewSet(viewsets.ModelViewSet):
-    """Фильмы в избранном. CRUD."""
+    """Фильмы в избранном. CRUD. Избранное всегда привязывается к текущему пользователю."""
     serializer_class = FavoriteMovieSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
         return FavoriteMovie.objects.filter(favorite__user=self.request.user)
+
+    def perform_create(self, serializer):
+        favorite, _ = Favorite.objects.get_or_create(user=self.request.user)
+        serializer.save(favorite=favorite)
 
 
 # ==================== ИСТОРИЯ ====================

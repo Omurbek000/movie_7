@@ -3,8 +3,11 @@ from django_filters.rest_framework import FilterSet, filters
 
 
 class MovieFilter(FilterSet):
-    """Фильтрация фильмов: страна, жанр, режиссёр, актёр, год, длительность"""
+    """Фильтрация фильмов: страна, жанр, режиссёр, актёр, год, длительность.
+    Фильтры по году работают по компоненту года, а не по полной дате."""
     year_exact = filters.NumberFilter(field_name='year', lookup_expr='year')
+    year__gt = filters.NumberFilter(field_name='year', lookup_expr='year__gt')
+    year__lt = filters.NumberFilter(field_name='year', lookup_expr='year__lt')
     year_gte = filters.NumberFilter(field_name='year', lookup_expr='year__gte')
     year_lte = filters.NumberFilter(field_name='year', lookup_expr='year__lte')
 
@@ -15,7 +18,6 @@ class MovieFilter(FilterSet):
             'genre': ['exact'],
             'director': ['exact'],
             'actor': ['exact'],
-            'year': ['gt', 'lt'],
             'movie_time': ['gt', 'lt'],
         }
 

@@ -11,11 +11,23 @@
 [![JWT](https://img.shields.io/badge/JWT-SimpleJWT-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)](https://django-rest-framework-simplejwt.readthedocs.io/)
 [![Swagger](https://img.shields.io/badge/Swagger-UI-85EA2D?style=for-the-badge&logo=openapiinitiative&logoColor=black)](http://localhost:8000/en/docs/)
 
-[![Tests](https://img.shields.io/badge/Tests-45%20✅-44CC11?style=for-the-badge)](#-тесты)
+[![Tests](https://img.shields.io/badge/Tests-62%20✅-44CC11?style=for-the-badge)](#-тесты)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](#)
 
 </div>
+
+---
+
+## 🎬 Презентация
+
+Обязательно посмотри интерактивную презентацию проекта — зимний 3D-мир на **React + Three.js**:
+
+```
+7_react.html
+```
+
+Просто открой файл в браузере и листай вниз 🚀
 
 ---
 
@@ -291,8 +303,14 @@ python manage.py test movie --verbosity=2
 | `HistoryAPITest` | 2 | История просмотров |
 | `ProfileAPITest` | 2 | Профиль пользователя |
 | `DirectorActorGenreAPITest` | 5 | CRUD справочников |
+| `ProContentTest` | 7 | Pro/Simple ограничение контента |
+| `RatingOwnershipTest` | 3 | Только автор меняет свой отзыв |
+| `ProfileStatusTest` | 1 | Запрет самоповышения статуса |
+| `FavoriteOwnershipTest` | 2 | Избранное привязано к своему аккаунту |
+| `PasswordValidationTest` | 1 | Слабые пароли отклоняются |
+| `YearFilterTest` | 3 | Фильтры по году |
 
-**Итого: 45 тестов ✅**
+**Итого: 62 теста ✅**
 
 ---
 
@@ -321,7 +339,7 @@ movie_7/
         ├── paginations.py        # Пагинация
         ├── permissions.py        # Кастомные права
         ├── translation.py        # Переводы (en/ru/ky)
-        ├── tests.py              # 45 тестов
+        ├── tests.py              # 62 теста
         ├── apps.py
         └── migrations/
             ├── 0001_initial.py

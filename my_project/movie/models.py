@@ -27,6 +27,9 @@ class Country(models.Model):
     """Страна-продюсер фильма"""
     country_name = models.CharField(max_length=64, unique=True)
 
+    class Meta:
+        ordering = ['id']
+
     def __str__(self):
         return self.country_name
 
@@ -37,6 +40,9 @@ class Director(models.Model):
     director_bio = models.TextField()
     director_age = models.PositiveSmallIntegerField(validators=[MinValueValidator(16), MaxValueValidator(95)])
     director_image = models.ImageField(upload_to='director_image/', null=True, blank=True)
+
+    class Meta:
+        ordering = ['id']
 
     def __str__(self):
         return self.director_name
@@ -49,6 +55,9 @@ class Actor(models.Model):
     actor_age = models.PositiveSmallIntegerField(validators=[MinValueValidator(0), MaxValueValidator(100)])
     actor_image = models.ImageField(upload_to='actor_image/', null=True, blank=True)
 
+    class Meta:
+        ordering = ['id']
+
     def __str__(self):
         return self.actor_name
 
@@ -56,6 +65,9 @@ class Actor(models.Model):
 class Genre(models.Model):
     """Жанр фильма"""
     genre_name = models.CharField(max_length=64, unique=True)
+
+    class Meta:
+        ordering = ['id']
 
     def __str__(self):
         return self.genre_name
@@ -84,6 +96,9 @@ class Movie(models.Model):
     movie_image = models.ImageField(upload_to='movie_image/')
     status_movie = models.CharField(choices=STATUS_CHOICES, default='simple')
 
+    class Meta:
+        ordering = ['id']
+
     def __str__(self):
         return self.movie_name
 
@@ -105,6 +120,9 @@ class MovieLanguage(models.Model):
     video = models.FileField(upload_to='movie_videos/', null=True, blank=True)
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name='languages')
 
+    class Meta:
+        ordering = ['id']
+
     def __str__(self):
         return f'{self.language} - {self.movie.movie_name}'
 
@@ -113,6 +131,9 @@ class Moments(models.Model):
     """Кадры/скриншоты из фильма"""
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name='moments')
     movie_moment = models.ImageField(upload_to='movie_moment/', null=True, blank=True)
+
+    class Meta:
+        ordering = ['id']
 
     def __str__(self):
         return f'{self.movie.movie_name}'
@@ -127,6 +148,9 @@ class Rating(models.Model):
     text = models.TextField()
     created_date = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        ordering = ['id']
+
     def __str__(self):
         return f'{self.user} - {self.movie.movie_name}'
 
@@ -134,6 +158,9 @@ class Rating(models.Model):
 class Favorite(models.Model):
     """Избранное пользователя (список)"""
     user = models.OneToOneField(Profile, on_delete=models.CASCADE)
+
+    class Meta:
+        ordering = ['id']
 
     def __str__(self):
         return str(self.user)
@@ -144,6 +171,9 @@ class FavoriteMovie(models.Model):
     favorite = models.ForeignKey(Favorite, on_delete=models.CASCADE)
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE)
 
+    class Meta:
+        ordering = ['id']
+
     def __str__(self):
         return f'{self.favorite} - {self.movie.movie_name}'
 
@@ -153,6 +183,9 @@ class History(models.Model):
     user = models.OneToOneField(Profile, on_delete=models.CASCADE)
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE)
     viewed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['id']
 
     def __str__(self):
         return f'{self.user} - {self.movie.movie_name}'
