@@ -174,8 +174,13 @@ cython_debug/
 .pypirc
 
 # Cursor  
-#  Cursor is an AI-powered code editor.`.cursorignore` specifies files/directories to 
+#  Cursor is an AI-powered code editor.`.cursorignore` specifies any files/directories to 
 #  exclude from AI features like autocomplete and code analysis. Recommended for sensitive data
-#  refer to https://docs.cursor.com/context/ignore-files
+#  refer to https://docs.github.com/en/copilot/how-tos/configure-personal-settings/configure-content-exclusion
 .cursorignore
 .cursorindexingignore
+
+# Project (пользовательский контент и собранная статика)
+/my_project/media/
+/staticfiles/
+/my_project/staticfiles/

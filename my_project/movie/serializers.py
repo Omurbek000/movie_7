@@ -15,7 +15,10 @@ class UserSerializer(serializers.ModelSerializer):
         model = Profile
         fields = ['id', 'username', 'email', 'password', 'first_name', 'last_name',
                   'age', 'phone_number', 'status']
-        extra_kwargs = {'password': {'write_only': True}}
+        extra_kwargs = {
+            'password': {'write_only': True},
+            'status': {'read_only': True},
+        }
 
     def validate_password(self, value):
         validate_password(value)
@@ -152,6 +155,33 @@ class RatingSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Оценка должна быть от 1 до 10")
         return value
 
+    def validate(self, attrs):
+        request = self.context.get('request')
+        if request is None or not request.user.is_authenticated:
+            return attrs
+
+        movie = attrs.get('movie', getattr(self.instance, 'movie', None))
+        parent = attrs.get('parent', getattr(self.instance, 'parent', None))
+
+        if parent is not None:
+            if movie is not None and parent.movie_id != movie.id:
+                raise serializers.ValidationError(
+                    {'parent': 'Комментарий относится к другому фильму.'}
+                )
+            return attrs
+
+        # Одна корневая оценка на пользователя и фильм.
+        duplicates = Rating.objects.filter(
+            user=request.user, movie=movie, parent__isnull=True
+        )
+        if self.instance is not None:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError(
+                {'movie': 'Вы уже оценили этот фильм.'}
+            )
+        return attrs
+
 
 # ==================== ФИЛЬМЫ ====================
 
@@ -159,14 +189,14 @@ class MovieLanguageSerializer(serializers.ModelSerializer):
     """Язык и видеофайл фильма"""
     class Meta:
         model = MovieLanguage
-        fields = ['id', 'language', 'video']
+        fields = ['id', 'movie', 'language', 'video']
 
 
 class MomentsSerializer(serializers.ModelSerializer):
     """Кадр/скриншот из фильма"""
     class Meta:
         model = Moments
-        fields = ['id', 'movie_moment']
+        fields = ['id', 'movie', 'movie_moment']
 
 
 class MovieListSerializer(serializers.ModelSerializer):
@@ -199,10 +229,10 @@ class MovieDetailSerializer(serializers.ModelSerializer):
                   'types', 'movie_trailer', 'movie_time', 'actor', 'descriptions', 'status_movie',
                   'languages', 'moments', 'ratings', 'avg_rating', 'count_people']
 
-    def get_avg_rating(self, obj):
+    def get_avg_rating(self, obj) -> float:
         return obj.get_avg_rating()
 
-    def get_count_people(self, obj):
+    def get_count_people(self, obj) -> int:
         return obj.get_count_people()
 
 
@@ -233,6 +263,23 @@ class FavoriteMovieSerializer(serializers.ModelSerializer):
         model = FavoriteMovie
         fields = ['id', 'favorite', 'movie']
         read_only_fields = ['id', 'favorite']
+
+    def validate(self, attrs):
+        request = self.context.get('request')
+        movie = attrs.get('movie', getattr(self.instance, 'movie', None))
+        if request is None or not request.user.is_authenticated or movie is None:
+            return attrs
+
+        duplicates = FavoriteMovie.objects.filter(
+            favorite__user=request.user, movie=movie
+        )
+        if self.instance is not None:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError(
+                {'movie': 'Этот фильм уже в избранном.'}
+            )
+        return attrs
 
 
 # ==================== ИСТОРИЯ ====================

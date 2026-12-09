@@ -45,6 +45,10 @@ class ModelStrTest(TestCase):
     def test_profile_str(self):
         self.assertEqual(str(self.profile), 'Иван Петров')
 
+    def test_profile_str_without_names(self):
+        user = Profile.objects.create_user(username='nameless', password='pass123')
+        self.assertEqual(str(user), 'nameless')
+
     def test_country_str(self):
         self.assertEqual(str(self.country), 'Россия')
 
@@ -101,6 +105,9 @@ class MovieRatingTest(TestCase):
         self.profile = Profile.objects.create_user(
             username='user1', password='pass123'
         )
+        self.profile2 = Profile.objects.create_user(
+            username='user2', password='pass123'
+        )
         self.movie = Movie.objects.create(
             movie_name='Фильм', year=date(2024, 1, 1),
             movie_time=90, descriptions='Описание',
@@ -113,7 +120,7 @@ class MovieRatingTest(TestCase):
 
     def test_get_avg_rating_with_ratings(self):
         Rating.objects.create(user=self.profile, movie=self.movie, stars=8, text='Хорош')
-        Rating.objects.create(user=self.profile, movie=self.movie, stars=6, text='Норм')
+        Rating.objects.create(user=self.profile2, movie=self.movie, stars=6, text='Норм')
         avg = self.movie.get_avg_rating()
         self.assertEqual(avg, 7.0)
 
@@ -150,6 +157,12 @@ class RegisterTest(APITestCase):
         Profile.objects.create_user(username='newuser', password='pass123')
         response = self.client.post('/en/register/', self.data)
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_cannot_self_upgrade_status_on_register(self):
+        data = {**self.data, 'username': 'proviaapi', 'email': 'pro@test.com', 'status': 'pro'}
+        response = self.client.post('/en/register/', data)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Profile.objects.get(username='proviaapi').status, 'simple')
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
@@ -323,6 +336,47 @@ class RatingAPITest(APITestCase):
         })
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_duplicate_root_rating_rejected(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        first = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'stars': 9, 'text': 'Первый'
+        })
+        second = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'stars': 1, 'text': 'Второй'
+        })
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Rating.objects.count(), 1)
+
+    def test_reply_to_rating_allowed(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        first = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'stars': 9, 'text': 'Первый'
+        })
+        parent = Rating.objects.get()
+        reply = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'parent': parent.id, 'stars': 5, 'text': 'Ответ'
+        })
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(reply.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(self.movie.get_count_people(), 1)
+
+    def test_parent_must_belong_to_same_movie(self):
+        other_movie = Movie.objects.create(
+            movie_name='Другой фильм', year=date(2022, 1, 1),
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=2',
+            movie_image='other.jpg'
+        )
+        parent = Rating.objects.create(
+            user=self.user, movie=self.movie, stars=8, text='Оценка'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        response = self.client.post('/en/rating/', {
+            'movie': other_movie.id, 'parent': parent.id, 'stars': 5, 'text': 'Ответ'
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class FavoriteAPITest(APITestCase):
@@ -363,6 +417,19 @@ class FavoriteAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data['results']), 0)
 
+    def test_create_favorite_is_idempotent(self):
+        first = self.client.post('/en/favorite/', {})
+        second = self.client.post('/en/favorite/', {})
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_200_OK)
+        self.assertEqual(Favorite.objects.filter(user=self.user).count(), 1)
+
+    def test_duplicate_favorite_movie_rejected(self):
+        self.client.post('/en/favorite_movie/', {'movie': self.movie.id})
+        response = self.client.post('/en/favorite_movie/', {'movie': self.movie.id})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(FavoriteMovie.objects.count(), 1)
+
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class HistoryAPITest(APITestCase):
@@ -397,6 +464,20 @@ class HistoryAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data['results']), 0)
 
+    def test_history_keeps_multiple_movies(self):
+        second_movie = Movie.objects.create(
+            movie_name='Второй фильм', year=date(2020, 1, 1),
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=2',
+            movie_image='second.jpg'
+        )
+        first = self.client.post('/en/history/', {'movie': self.movie.id})
+        second = self.client.post('/en/history/', {'movie': second_movie.id})
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(second.status_code, status.HTTP_201_CREATED)
+        response = self.client.get('/en/history/')
+        self.assertEqual(len(response.data['results']), 2)
+
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class ProfileAPITest(APITestCase):
@@ -430,7 +511,7 @@ class DirectorActorGenreAPITest(APITestCase):
 
     def setUp(self):
         self.user = Profile.objects.create_user(
-            username='creator', password='creator123'
+            username='creator', password='creator123', is_staff=True
         )
         self.refresh = RefreshToken.for_user(self.user)
 
@@ -473,6 +554,42 @@ class DirectorActorGenreAPITest(APITestCase):
             'genre_name': 'Новый жанр'
         })
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_non_staff_cannot_create_catalog(self):
+        user = Profile.objects.create_user(
+            username='plain', password='plain123'
+        )
+        refresh = RefreshToken.for_user(user)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
+
+        director = self.client.post('/en/director/', {
+            'director_name': 'Чужой', 'director_bio': 'Био', 'director_age': 30
+        })
+        actor = self.client.post('/en/actor/', {
+            'actor_name': 'Чужой', 'actor_bio': 'Био', 'actor_age': 30
+        })
+        genre = self.client.post('/en/genre/', {'genre_name': 'Чужой'})
+
+        self.assertEqual(director.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(actor.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(genre.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_staff_can_create_movie_language_and_moment(self):
+        movie = Movie.objects.create(
+            movie_name='Фильм', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='m.jpg'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+
+        language = self.client.post('/en/movie_language/', {
+            'movie': movie.id, 'language': 'ru'
+        })
+        moment = self.client.post('/en/moment/', {'movie': movie.id})
+
+        self.assertEqual(language.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(moment.status_code, status.HTTP_201_CREATED)
 
 
 # ==================== ТЕСТЫ БЕЗОПАСНОСТИ ====================

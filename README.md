@@ -6,12 +6,12 @@
 
 ---
 
-[![Django](https://img.shields.io/badge/Django-5.2.5-092E20?style=for-the-badge&logo=django&logoColor=white)](https://www.djangoproject.com/)
-[![DRF](https://img.shields.io/badge/DRF-3.16.1-A30000?style=for-the-badge&logo=python&logoColor=white)](https://www.django-rest-framework.org/)
+[![Django](https://img.shields.io/badge/Django-5.2.20-092E20?style=for-the-badge&logo=django&logoColor=white)](https://www.djangoproject.com/)
+[![DRF](https://img.shields.io/badge/DRF-3.18.3-A30000?style=for-the-badge&logo=python&logoColor=white)](https://www.django-rest-framework.org/)
 [![JWT](https://img.shields.io/badge/JWT-SimpleJWT-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)](https://django-rest-framework-simplejwt.readthedocs.io/)
 [![Swagger](https://img.shields.io/badge/Swagger-UI-85EA2D?style=for-the-badge&logo=openapiinitiative&logoColor=black)](http://localhost:8000/en/docs/)
 
-[![Tests](https://img.shields.io/badge/Tests-62%20✅-44CC11?style=for-the-badge)](#-тесты)
+[![Tests](https://img.shields.io/badge/Tests-72%20✅-44CC11?style=for-the-badge)](#-тесты)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](#)
 
@@ -49,7 +49,7 @@
 | Функция | Описание |
 |---------|----------|
 | 🔑 **JWT Аутентификация** | Регистрация, вход, выход, blacklist токенов |
-| 🎭 **Соцсети** | Google, GitHub через django-allauth |
+| 🎭 **Соцсети** | Google, GitHub через django-allauth (провайдер настраивается в админке) |
 | 🌍 **Мультиязычность** | 3 языка: English, Русский, Кыргызча |
 | 📄 **Swagger Docs** | Автоматическая документация API |
 | 🔍 **Фильтрация** | По жанру, году, стране, режиссёру, актёру |
@@ -57,8 +57,10 @@
 | 📑 **Пагинация** | Настраиваемая пагинация списков |
 | ⭐ **Рейтинги** | Оценки от 1 до 10 с комментариями |
 | ❤️ **Избранное** | Персональные списки избранных фильмов |
-| 📊 **История** | Отслеживание просмотренных фильмов |
-| 🛡️ **Permissions** | Pro/Simple статусы с ограничением контента |
+| 📊 **История** | Отслеживание просмотренных фильмов (много записей) |
+| 🛡️ **Permissions** | Pro/Simple статусы; запись каталога — только staff |
+| 🚦 **Rate limit** | Ограничение попыток на login/register |
+| 🐘 **PostgreSQL** | Опционально через env (SQLite по умолчанию) |
 | 🎨 **Admin** | Полная админ-панель с инлайнами |
 
 ---
@@ -83,10 +85,14 @@ pip install -r ../requirements.txt
 ### 2. Настройка окружения
 
 ```bash
-# Создайте файл .env в папке my_project/
-echo SECRET_KEY=your-secret-key-here > .env
-echo DEBUG=True >> .env
+# Скопируйте пример и заполните значения
+copy .env.example .env          # Windows
+# cp .env.example .env          # Linux/Mac
 ```
+
+Откройте `.env` и задайте `SECRET_KEY` (случайная строка от 50 символов).
+Для разработки оставьте `DEBUG=True`. Для production — `DEBUG=False`
+(HTTPS/HSTS/secure-cookies включатся автоматически, см. раздел Production).
 
 ### 3. Запуск
 
@@ -154,6 +160,9 @@ python manage.py runserver
 
 ## 🔐 Аутентификация
 
+> `login` и `register` ограничены rate-limit'ом (`AUTH_THROTTLE_RATE`, по умолчанию `20/min`).
+> Поле `status` при регистрации игнорируется — выдать Pro может только администратор.
+
 ### Регистрация
 
 ```bash
@@ -187,6 +196,21 @@ curl -X POST http://localhost:8000/en/register/ \
 curl http://localhost:8000/en/movie/ \
   -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
 ```
+
+---
+
+## 🚀 Production
+
+1. В `.env`: `DEBUG=False`, надёжный `SECRET_KEY`, реальные `ALLOWED_HOSTS` и `CORS_ALLOWED_ORIGINS`.
+2. PostgreSQL: задайте `POSTGRES_DB/USER/PASSWORD/HOST/PORT` (без `POSTGRES_DB` используется SQLite).
+3. `python manage.py migrate` и `python manage.py collectstatic --noinput`.
+4. Запуск: `gunicorn my_project.wsgi:application` (WSGI-сервер).
+5. Медиа отдавайте через nginx или S3 — Django раздаёт `media/` только при `DEBUG=True`.
+6. HTTPS: `SECURE_SSL_REDIRECT=True`, `SESSION_COOKIE_SECURE=True`,
+   `CSRF_COOKIE_SECURE=True`, `SECURE_HSTS_SECONDS=31536000` (включаются при `DEBUG=False`,
+   можно переопределить в env). За прокси — `USE_X_FORWARDED_PROTO=True`.
+7. Email: укажите SMTP-параметры в env (по умолчанию письма выводятся в консоль).
+8. Соцвходы Google/GitHub требуют создания Social applications в админке allauth.
 
 ---
 
@@ -291,18 +315,18 @@ python manage.py test movie --verbosity=2
 
 | Класс | Тесты | Описание |
 |-------|-------|----------|
-| `ModelStrTest` | 12 | `__str__` методы моделей |
-| `MovieRatingTest` | 3 | Подсчёт рейтинга |
-| `RegisterTest` | 2 | Регистрация пользователя |
+| `ModelStrTest` | 13 | `__str__` методы моделей |
+| `MovieRatingTest` | 3 | Подсчёт рейтинга (только корневые оценки) |
+| `RegisterTest` | 3 | Регистрация + запрет `status=pro` |
 | `LoginTest` | 3 | Вход в систему |
 | `LogoutTest` | 3 | Выход из системы |
 | `MovieAPITest` | 5 | CRUD фильмов, поиск, фильтры |
 | `CountryAPITest` | 2 | API стран |
-| `RatingAPITest` | 3 | Создание рейтингов |
-| `FavoriteAPITest` | 3 | Избранное |
-| `HistoryAPITest` | 2 | История просмотров |
+| `RatingAPITest` | 6 | Рейтинги, дубли, ответы на отзывы |
+| `FavoriteAPITest` | 5 | Избранное и идемпотентность |
+| `HistoryAPITest` | 3 | История просмотров (несколько записей) |
 | `ProfileAPITest` | 2 | Профиль пользователя |
-| `DirectorActorGenreAPITest` | 5 | CRUD справочников |
+| `DirectorActorGenreAPITest` | 7 | Справочники: запись только staff |
 | `ProContentTest` | 7 | Pro/Simple ограничение контента |
 | `RatingOwnershipTest` | 3 | Только автор меняет свой отзыв |
 | `ProfileStatusTest` | 1 | Запрет самоповышения статуса |
@@ -310,7 +334,7 @@ python manage.py test movie --verbosity=2
 | `PasswordValidationTest` | 1 | Слабые пароли отклоняются |
 | `YearFilterTest` | 3 | Фильтры по году |
 
-**Итого: 62 теста ✅**
+**Итого: 72 теста ✅** (покрытие ~99%)
 
 ---
 
@@ -321,12 +345,14 @@ movie_7/
 ├── .gitignore
 ├── requirements.txt
 ├── README.md
+├── 7_react.html                  # Презентация (React + Three.js)
 └── my_project/
     ├── manage.py
+    ├── .env.example              # Пример переменных окружения
     ├── .env                      # Секреты (не коммитить!)
     ├── my_project/
-    │   ├── settings.py           # Настройки Django
-    │   ├── urls.py               # Корневые URL
+    │   ├── settings.py           # Настройки Django (env-driven)
+    │   ├── urls.py               # /docs/ — Swagger (drf-spectacular)
     │   ├── wsgi.py
     │   └── asgi.py
     └── movie/                    # Основное приложение
@@ -339,11 +365,12 @@ movie_7/
         ├── paginations.py        # Пагинация
         ├── permissions.py        # Кастомные права
         ├── translation.py        # Переводы (en/ru/ky)
-        ├── tests.py              # 62 теста
+        ├── tests.py              # 72 теста
         ├── apps.py
         └── migrations/
             ├── 0001_initial.py
-            └── 0002_*_ky.py     # Миграция для кыргызского
+            ├── 0002_*_ky.py     # Миграция для кыргызского
+            └── 0003_*_more.py   # История (FK), уникальность оценок/избранного
 ```
 
 ---
@@ -353,14 +380,17 @@ movie_7/
 | Технология | Версия | Назначение |
 |------------|--------|------------|
 | Python | 3.12 | Язык программирования |
-| Django | 5.2.5 | Web-фреймворк |
-| DRF | 3.16.1 | REST API |
+| Django | 5.2.20 | Web-фреймворк (LTS) |
+| DRF | 3.18.3 | REST API |
 | SimpleJWT | 5.5.1 | JWT-аутентификация |
-| django-allauth | 65.10.0 | Соцсети (Google, GitHub) |
-| django-filter | 25.1 | Фильтрация API |
-| modeltranslation | 0.19.16 | Мультиязычность |
-| drf-yasg | 1.21.10 | Swagger-документация |
-| Pillow | 11.3.0 | Загрузка изображений |
+| django-allauth | 65.23.1 | Соцсети (Google, GitHub) |
+| django-filter | 26.2 | Фильтрация API |
+| modeltranslation | 0.20.6 | Мультиязычность |
+| drf-spectacular | 0.30.0 | Swagger-документация |
+| Pillow | 13.0.0 | Загрузка изображений |
+| psycopg | 3.3.10 | PostgreSQL (опционально) |
+| WhiteNoise | 6.12.0 | Раздача статики |
+| Gunicorn | 27.0.1 | WSGI-сервер |
 
 ---
 

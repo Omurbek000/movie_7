@@ -3,23 +3,23 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework_simplejwt.views import TokenObtainPairView
-from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework.throttling import ScopedRateThrottle
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter, SearchFilter
 
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
                      MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
-from .serializers import (UserSerializer, LoginSerializer, ProfileSerializer,
-                          CountrySerializer, CountryDetailSerializer,
-                          DirectorSerializer, ActorSerializer, GenreSerializer,
-                          MovieListSerializer, MovieDetailSerializer,
-                          MovieLanguageSerializer, MomentsSerializer,
-                          RatingSerializer, FavoriteSerializer,
-                          FavoriteMovieSerializer, HistorySerializer)
+from .serializers import (UserSerializer, LoginSerializer, LogoutSerializer,
+                          ProfileSerializer, CountrySerializer,
+                          CountryDetailSerializer, DirectorSerializer,
+                          ActorSerializer, GenreSerializer, MovieListSerializer,
+                          MovieDetailSerializer, MovieLanguageSerializer,
+                          MomentsSerializer, RatingSerializer,
+                          FavoriteSerializer, FavoriteMovieSerializer,
+                          HistorySerializer)
 from .filter import MovieFilter, ActorFilter
 from .paginations import MoviePagination
-from .permissions import CheckStatus, IsOwnerOrReadOnly
+from .permissions import CheckStatus, IsAdminOrReadOnly, IsOwnerOrReadOnly
 
 
 # ==================== АУТЕНТИФИКАЦИЯ ====================
@@ -28,6 +28,8 @@ class RegisterView(generics.CreateAPIView):
     """POST /register — регистрация нового пользователя, возвращает JWT"""
     serializer_class = UserSerializer
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth'
 
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -40,6 +42,8 @@ class CustomLoginView(TokenObtainPairView):
     """POST /login — вход по username/password, возвращает access + refresh токены"""
     serializer_class = LoginSerializer
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth'
 
     def post(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
@@ -53,19 +57,13 @@ class CustomLoginView(TokenObtainPairView):
 class LogoutView(APIView):
     """POST /logout — blacklist refresh-токена (выход из системы)"""
     permission_classes = [permissions.IsAuthenticated]
+    serializer_class = LogoutSerializer
 
     def post(self, request):
-        refresh_token = request.data.get('refresh')
-        if not refresh_token:
-            return Response({'detail': 'Refresh токен не предоставлен.'},
-                            status=status.HTTP_400_BAD_REQUEST)
-        try:
-            token = RefreshToken(refresh_token)
-            token.blacklist()
-            return Response({'detail': 'Вы успешно вышли.'}, status=status.HTTP_200_OK)
-        except TokenError:
-            return Response({'detail': 'Недействительный токен.'},
-                            status=status.HTTP_400_BAD_REQUEST)
+        serializer = LogoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({'detail': 'Вы успешно вышли.'}, status=status.HTTP_200_OK)
 
 
 # ==================== ПРОФИЛЬ ====================
@@ -77,6 +75,8 @@ class ProfileViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return Profile.objects.none()
         return Profile.objects.filter(id=self.request.user.id)
 
     def create(self, request, *args, **kwargs):
@@ -101,17 +101,17 @@ class CountryDetailAPIView(generics.RetrieveAPIView):
 
 
 class DirectorViewSet(viewsets.ModelViewSet):
-    """CRUD режиссёров (только аутентифицированные для записи)"""
+    """CRUD режиссёров (запись — только staff)"""
     queryset = Director.objects.all()
     serializer_class = DirectorSerializer
-    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly]
 
 
 class ActorViewSet(viewsets.ModelViewSet):
-    """CRUD актёров с поиском и фильтрацией по возрасту"""
+    """CRUD актёров с поиском и фильтрацией по возрасту (запись — только staff)"""
     queryset = Actor.objects.all()
     serializer_class = ActorSerializer
-    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly]
     pagination_class = MoviePagination
     filter_backends = [DjangoFilterBackend, SearchFilter]
     filterset_class = ActorFilter
@@ -119,10 +119,10 @@ class ActorViewSet(viewsets.ModelViewSet):
 
 
 class GenreViewSet(viewsets.ModelViewSet):
-    """CRUD жанров (только аутентифицированные для записи)"""
+    """CRUD жанров (запись — только staff)"""
     queryset = Genre.objects.all()
     serializer_class = GenreSerializer
-    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly]
 
 
 # ==================== ФИЛЬМЫ ====================
@@ -161,17 +161,17 @@ class MovieDetailAPIView(generics.RetrieveAPIView):
 
 
 class MovieLanguageViewSet(viewsets.ModelViewSet):
-    """CRUD языков/видео фильма"""
+    """CRUD языков/видео фильма (запись — только staff)"""
     queryset = MovieLanguage.objects.all()
     serializer_class = MovieLanguageSerializer
-    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly]
 
 
 class MomentsViewSet(viewsets.ModelViewSet):
-    """CRUD кадров фильма"""
+    """CRUD кадров фильма (запись — только staff)"""
     queryset = Moments.objects.all()
     serializer_class = MomentsSerializer
-    permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    permission_classes = [IsAdminOrReadOnly]
 
 
 # ==================== РЕЙТИНГ ====================
@@ -190,15 +190,20 @@ class RatingViewSet(viewsets.ModelViewSet):
 # ==================== ИЗБРАННОЕ ====================
 
 class FavoriteViewSet(viewsets.ModelViewSet):
-    """Списки избранного. Только свои."""
+    """Списки избранного. Только свои. POST идемпотентен."""
     serializer_class = FavoriteSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return Favorite.objects.none()
         return Favorite.objects.filter(user=self.request.user)
 
-    def perform_create(self, serializer):
-        serializer.save(user=self.request.user)
+    def create(self, request, *args, **kwargs):
+        favorite, created = Favorite.objects.get_or_create(user=request.user)
+        serializer = self.get_serializer(favorite)
+        status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(serializer.data, status=status_code)
 
 
 class FavoriteMovieViewSet(viewsets.ModelViewSet):
@@ -207,6 +212,8 @@ class FavoriteMovieViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return FavoriteMovie.objects.none()
         return FavoriteMovie.objects.filter(favorite__user=self.request.user)
 
     def perform_create(self, serializer):
@@ -222,6 +229,8 @@ class HistoryViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
+        if getattr(self, 'swagger_fake_view', False):
+            return History.objects.none()
         return History.objects.filter(user=self.request.user)
 
     def perform_create(self, serializer):

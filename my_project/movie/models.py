@@ -1,5 +1,6 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+from django.db.models import Avg, Q
 from phonenumber_field.modelfields import PhoneNumberField
 from django.core.validators import MinValueValidator, MaxValueValidator
 
@@ -20,7 +21,8 @@ class Profile(AbstractUser):
     data_registered = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f'{self.first_name} {self.last_name}'
+        full_name = f'{self.first_name} {self.last_name}'.strip()
+        return full_name or self.username
 
 
 class Country(models.Model):
@@ -103,15 +105,13 @@ class Movie(models.Model):
         return self.movie_name
 
     def get_avg_rating(self):
-        """Средний рейтинг фильма"""
-        score = self.ratings.all()
-        if score.exists():
-            return round(sum([i.stars for i in score]) / score.count(), 2)
-        return 0
+        """Средний рейтинг фильма (учитываются только корневые оценки)"""
+        result = self.ratings.filter(parent__isnull=True).aggregate(avg=Avg('stars'))
+        return round(result['avg'], 2) if result['avg'] is not None else 0
 
     def get_count_people(self):
-        """Количество оценок"""
-        return self.ratings.count()
+        """Количество оценок (без учёта ответов/комментариев)"""
+        return self.ratings.filter(parent__isnull=True).count()
 
 
 class MovieLanguage(models.Model):
@@ -150,6 +150,13 @@ class Rating(models.Model):
 
     class Meta:
         ordering = ['id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'movie'],
+                condition=Q(parent__isnull=True),
+                name='unique_root_rating_per_user_movie',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.user} - {self.movie.movie_name}'
@@ -173,14 +180,20 @@ class FavoriteMovie(models.Model):
 
     class Meta:
         ordering = ['id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['favorite', 'movie'],
+                name='unique_favorite_movie',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.favorite} - {self.movie.movie_name}'
 
 
 class History(models.Model):
-    """История просмотров фильма"""
-    user = models.OneToOneField(Profile, on_delete=models.CASCADE)
+    """История просмотров фильма (много записей на пользователя)"""
+    user = models.ForeignKey(Profile, on_delete=models.CASCADE, related_name='history')
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE)
     viewed_at = models.DateTimeField(auto_now_add=True)
 
