@@ -1,3 +1,8 @@
+import os
+import shutil
+import tempfile
+from urllib.parse import urlsplit
+
 from django.test import TestCase, override_settings
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient, APITestCase
@@ -660,6 +665,305 @@ class ProContentTest(APITestCase):
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class ProContentLeakTest(APITestCase):
+    """Pro-контент не утекает через вспомогательные endpoint'ы (P0-2)"""
+
+    def setUp(self):
+        self.simple_user = Profile.objects.create_user(
+            username='leak_simple', password='simple123', status='simple'
+        )
+        self.pro_user = Profile.objects.create_user(
+            username='leak_pro', password='pro123', status='pro'
+        )
+        self.staff_user = Profile.objects.create_user(
+            username='leak_staff', password='staff123', is_staff=True
+        )
+        self.simple_refresh = RefreshToken.for_user(self.simple_user)
+        self.pro_refresh = RefreshToken.for_user(self.pro_user)
+        self.staff_refresh = RefreshToken.for_user(self.staff_user)
+        self.country = Country.objects.create(country_name='Тестовая страна')
+        self.simple_movie = Movie.objects.create(
+            movie_name='Доступный фильм', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='simple.jpg', status_movie='simple'
+        )
+        self.pro_movie = Movie.objects.create(
+            movie_name='Закрытый фильм', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=2',
+            movie_image='pro.jpg', status_movie='pro'
+        )
+        self.simple_movie.country.add(self.country)
+        self.pro_movie.country.add(self.country)
+        self.simple_language = MovieLanguage.objects.create(
+            movie=self.simple_movie, language='ru'
+        )
+        self.pro_language = MovieLanguage.objects.create(
+            movie=self.pro_movie, language='ru'
+        )
+        self.simple_moment = Moments.objects.create(movie=self.simple_movie)
+        self.pro_moment = Moments.objects.create(movie=self.pro_movie)
+
+    def test_movie_language_hides_pro(self):
+        response = self.client.get('/en/movie_language/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.simple_language.id, ids)
+        self.assertNotIn(self.pro_language.id, ids)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.get('/en/movie_language/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.simple_language.id, ids)
+        self.assertNotIn(self.pro_language.id, ids)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get('/en/movie_language/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.simple_language.id, ids)
+        self.assertIn(self.pro_language.id, ids)
+
+    def test_moment_hides_pro(self):
+        response = self.client.get('/en/moment/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.simple_moment.id, ids)
+        self.assertNotIn(self.pro_moment.id, ids)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.get('/en/moment/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.simple_moment.id, ids)
+        self.assertNotIn(self.pro_moment.id, ids)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get('/en/moment/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.simple_moment.id, ids)
+        self.assertIn(self.pro_moment.id, ids)
+
+    def test_country_detail_hides_pro(self):
+        response = self.client.get(f'/en/country/{self.country.id}/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        names = [movie['movie_name'] for movie in response.data['countries']]
+        self.assertIn('Доступный фильм', names)
+        self.assertNotIn('Закрытый фильм', names)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.get(f'/en/country/{self.country.id}/')
+        names = [movie['movie_name'] for movie in response.data['countries']]
+        self.assertIn('Доступный фильм', names)
+        self.assertNotIn('Закрытый фильм', names)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get(f'/en/country/{self.country.id}/')
+        names = [movie['movie_name'] for movie in response.data['countries']]
+        self.assertIn('Доступный фильм', names)
+        self.assertIn('Закрытый фильм', names)
+
+    def test_history_hides_pro_from_simple(self):
+        History.objects.create(user=self.simple_user, movie=self.simple_movie)
+        History.objects.create(user=self.simple_user, movie=self.pro_movie)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.get('/en/history/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        items = response.data['results']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['movie'], self.simple_movie.id)
+        self.assertEqual(items[0]['movie_detail']['id'], self.simple_movie.id)
+
+    def test_history_rejects_pro_for_simple(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.post('/en/history/', {'movie': self.pro_movie.id})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(History.objects.filter(
+            user=self.simple_user, movie=self.pro_movie
+        ).exists())
+
+        response = self.client.post('/en/history/', {'movie': self.simple_movie.id})
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.post('/en/history/', {'movie': self.pro_movie.id})
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_rating_hides_pro_from_simple(self):
+        simple_rating = Rating.objects.create(
+            user=self.simple_user, movie=self.simple_movie, stars=8, text='Простой'
+        )
+        pro_rating = Rating.objects.create(
+            user=self.pro_user, movie=self.pro_movie, stars=9, text='Pro'
+        )
+
+        response = self.client.get('/en/rating/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(simple_rating.id, ids)
+        self.assertNotIn(pro_rating.id, ids)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.get('/en/rating/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(simple_rating.id, ids)
+        self.assertNotIn(pro_rating.id, ids)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get('/en/rating/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(simple_rating.id, ids)
+        self.assertIn(pro_rating.id, ids)
+
+    def test_rating_rejects_pro_for_simple(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.post('/en/rating/', {
+            'movie': self.pro_movie.id, 'stars': 10, 'text': 'Хочу Pro'
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Rating.objects.filter(
+            user=self.simple_user, movie=self.pro_movie
+        ).exists())
+
+        response = self.client.post('/en/rating/', {
+            'movie': self.simple_movie.id, 'stars': 8, 'text': 'Норм'
+        })
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        simple_rating_id = response.data['id']
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.post('/en/rating/', {
+            'movie': self.pro_movie.id, 'stars': 9, 'text': 'Pro'
+        })
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        pro_rating_id = response.data['id']
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        reply = self.client.post('/en/rating/', {
+            'movie': self.pro_movie.id, 'parent': pro_rating_id,
+            'stars': 5, 'text': 'Ответ на Pro'
+        })
+        self.assertEqual(reply.status_code, status.HTTP_400_BAD_REQUEST)
+        simple_reply = self.client.post('/en/rating/', {
+            'movie': self.simple_movie.id, 'parent': simple_rating_id,
+            'stars': 5, 'text': 'Ответ'
+        })
+        self.assertEqual(simple_reply.status_code, status.HTTP_201_CREATED)
+
+    def test_favorite_movie_hides_pro_from_simple(self):
+        simple_favorite = Favorite.objects.create(user=self.simple_user)
+        pro_favorite = Favorite.objects.create(user=self.pro_user)
+        simple_fav_movie = FavoriteMovie.objects.create(
+            favorite=simple_favorite, movie=self.simple_movie
+        )
+        pro_fav_movie = FavoriteMovie.objects.create(
+            favorite=pro_favorite, movie=self.pro_movie
+        )
+        legacy_pro_fav = FavoriteMovie.objects.create(
+            favorite=simple_favorite, movie=self.pro_movie
+        )
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.get('/en/favorite_movie/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(simple_fav_movie.id, ids)
+        self.assertNotIn(pro_fav_movie.id, ids)
+        self.assertNotIn(legacy_pro_fav.id, ids)
+
+        response = self.client.patch(
+            f'/en/favorite_movie/{legacy_pro_fav.id}/',
+            {'movie': self.simple_movie.id}
+        )
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get('/en/favorite_movie/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertNotIn(simple_fav_movie.id, ids)
+        self.assertIn(pro_fav_movie.id, ids)
+
+    def test_favorite_movie_rejects_pro_for_simple(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
+        )
+        response = self.client.post('/en/favorite_movie/', {
+            'movie': self.pro_movie.id
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(FavoriteMovie.objects.filter(
+            favorite__user=self.simple_user, movie=self.pro_movie
+        ).exists())
+
+        response = self.client.post('/en/favorite_movie/', {
+            'movie': self.simple_movie.id
+        })
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.post('/en/favorite_movie/', {
+            'movie': self.pro_movie.id
+        })
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_staff_sees_pro_in_catalog_and_detail(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.staff_refresh.access_token}'
+        )
+        response = self.client.get('/en/movie/')
+        names = [movie['movie_name'] for movie in response.data['results']]
+        self.assertIn('Закрытый фильм', names)
+
+        response = self.client.get(f'/en/movie/{self.pro_movie.id}/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.get('/en/movie_language/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.pro_language.id, ids)
+
+        response = self.client.get('/en/moment/')
+        ids = [item['id'] for item in response.data['results']]
+        self.assertIn(self.pro_moment.id, ids)
+
+        response = self.client.get(f'/en/country/{self.country.id}/')
+        names = [movie['movie_name'] for movie in response.data['countries']]
+        self.assertIn('Закрытый фильм', names)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class RatingOwnershipTest(APITestCase):
     """Пользователь может менять/удалять только свои отзывы"""
 
@@ -802,3 +1106,199 @@ class YearFilterTest(APITestCase):
         names = [m['movie_name'] for m in response.data['results']]
         self.assertIn('Фильм 2020', names)
         self.assertNotIn('Фильм 2022', names)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class TokenRefreshTest(APITestCase):
+    """Обновление access-токена по refresh-токену"""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='refreshuser', password='refreshpass123'
+        )
+        self.refresh = RefreshToken.for_user(self.user)
+
+    def test_refresh_returns_new_access(self):
+        response = self.client.post('/en/token/refresh/', {
+            'refresh': str(self.refresh)
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('access', response.data)
+        self.assertTrue(response.data['access'])
+
+    def test_refresh_with_invalid_token_rejected(self):
+        response = self.client.post('/en/token/refresh/', {
+            'refresh': 'invalid_token'
+        })
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_refresh_without_token_rejected(self):
+        response = self.client.post('/en/token/refresh/', {})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_blacklisted_refresh_rejected(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}'
+        )
+        logout = self.client.post('/en/logout/', {
+            'refresh': str(self.refresh)
+        })
+        self.assertEqual(logout.status_code, status.HTTP_200_OK)
+
+        self.client.credentials()
+        response = self.client.post('/en/token/refresh/', {
+            'refresh': str(self.refresh)
+        })
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class ProtectedMediaTest(APITestCase):
+    """P0-3: Pro-видео и кадры доступны только по signed URL или Pro/staff."""
+
+    def setUp(self):
+        self.media_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.media_root, ignore_errors=True)
+        self.media_override = override_settings(MEDIA_ROOT=self.media_root)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+
+        self.simple_user = Profile.objects.create_user(
+            username='media_simple', password='simple123', status='simple'
+        )
+        self.pro_user = Profile.objects.create_user(
+            username='media_pro', password='pro123', status='pro'
+        )
+        self.staff_user = Profile.objects.create_user(
+            username='media_staff', password='staff123', is_staff=True
+        )
+        self.pro_refresh = RefreshToken.for_user(self.pro_user)
+
+        self.simple_movie = Movie.objects.create(
+            movie_name='Media Simple', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='simple.jpg', status_movie='simple'
+        )
+        self.pro_movie = Movie.objects.create(
+            movie_name='Media Pro', year=date(2024, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=2',
+            movie_image='pro.jpg', status_movie='pro'
+        )
+        self.simple_language = MovieLanguage.objects.create(
+            movie=self.simple_movie, language='ru',
+            video='movie_videos/simple.mp4'
+        )
+        self.pro_language = MovieLanguage.objects.create(
+            movie=self.pro_movie, language='ru',
+            video='movie_videos/pro.mp4'
+        )
+        self.simple_moment = Moments.objects.create(
+            movie=self.simple_movie, movie_moment='movie_moment/simple.jpg'
+        )
+        self.pro_moment = Moments.objects.create(
+            movie=self.pro_movie, movie_moment='movie_moment/pro.jpg'
+        )
+
+        self._write('movie_videos/simple.mp4', b'simple-video')
+        self._write('movie_videos/pro.mp4', b'pro-video')
+        self._write('movie_moment/simple.jpg', b'simple-moment')
+        self._write('movie_moment/pro.jpg', b'pro-moment')
+        self._write('movie_image/public.jpg', b'public-image')
+        self._write('movie_videos/orphan.mp4', b'orphan')
+
+    def _write(self, relative_path, content):
+        full_path = os.path.join(self.media_root, relative_path)
+        os.makedirs(os.path.dirname(full_path), exist_ok=True)
+        with open(full_path, 'wb') as file_handle:
+            file_handle.write(content)
+
+    def test_public_and_simple_media_are_open(self):
+        response = self.client.get('/media/movie_videos/simple.mp4')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(b''.join(response.streaming_content), b'simple-video')
+
+        response = self.client.get('/media/movie_image/public.jpg')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(b''.join(response.streaming_content), b'public-image')
+
+    def test_pro_media_forbidden_without_token(self):
+        response = self.client.get('/media/movie_videos/pro.mp4')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_login(self.simple_user)
+        response = self.client.get('/media/movie_videos/pro.mp4')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_pro_video_signed_url_from_api(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get('/en/movie_language/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item = next(
+            item for item in response.data['results']
+            if item['id'] == self.pro_language.id
+        )
+        parts = urlsplit(item['video'])
+        self.assertTrue(parts.query)
+        media = self.client.get(f'{parts.path}?{parts.query}')
+        self.assertEqual(media.status_code, status.HTTP_200_OK)
+        self.assertEqual(b''.join(media.streaming_content), b'pro-video')
+
+    def test_pro_moment_signed_url_from_api(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get('/en/moment/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        item = next(
+            item for item in response.data['results']
+            if item['id'] == self.pro_moment.id
+        )
+        parts = urlsplit(item['movie_moment'])
+        self.assertTrue(parts.query)
+        media = self.client.get(f'{parts.path}?{parts.query}')
+        self.assertEqual(media.status_code, status.HTTP_200_OK)
+        self.assertEqual(b''.join(media.streaming_content), b'pro-moment')
+
+    def test_staff_session_can_access_pro_media(self):
+        self.client.force_login(self.staff_user)
+        response = self.client.get('/media/movie_videos/pro.mp4')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+    def test_tampered_token_is_forbidden(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
+        )
+        response = self.client.get('/en/movie_language/')
+        item = next(
+            item for item in response.data['results']
+            if item['id'] == self.pro_language.id
+        )
+        parts = urlsplit(item['video'])
+        response = self.client.get(f'{parts.path}?token=bad')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_unknown_file_in_protected_dir_is_404(self):
+        response = self.client.get('/media/movie_videos/orphan.mp4')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_path_traversal_is_rejected(self):
+        response = self.client.get('/media/%2e%2e/manage.py')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_directory_path_is_404(self):
+        response = self.client.get('/media/movie_image')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_x_accel_redirect_header(self):
+        self.client.force_login(self.staff_user)
+        with self.settings(USE_X_ACCEL_REDIRECT=True):
+            response = self.client.get('/media/movie_videos/pro.mp4')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response['X-Accel-Redirect'],
+            '/__protected_media__/movie_videos/pro.mp4'
+        )

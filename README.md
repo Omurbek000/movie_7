@@ -11,7 +11,7 @@
 [![JWT](https://img.shields.io/badge/JWT-SimpleJWT-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)](https://django-rest-framework-simplejwt.readthedocs.io/)
 [![Swagger](https://img.shields.io/badge/Swagger-UI-85EA2D?style=for-the-badge&logo=openapiinitiative&logoColor=black)](http://localhost:8000/en/docs/)
 
-[![Tests](https://img.shields.io/badge/Tests-72%20✅-44CC11?style=for-the-badge)](#-тесты)
+[![Tests](https://img.shields.io/badge/Tests-96%20✅-44CC11?style=for-the-badge)](#-тесты)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](#)
 
@@ -120,6 +120,7 @@ python manage.py runserver
 |-------|-----|----------|-------------|
 | `POST` | `/en/register/` | Регистрация | ❌ |
 | `POST` | `/en/login/` | Вход | ❌ |
+| `POST` | `/en/token/refresh/` | Обновить access-токен | ❌ |
 | `POST` | `/en/logout/` | Выход | ✅ |
 
 ### Фильмы
@@ -128,6 +129,13 @@ python manage.py runserver
 |-------|-----|----------|-------------|
 | `GET` | `/en/movie/` | Список фильмов | ❌ |
 | `GET` | `/en/movie/{id}/` | Детали фильма | ❌ |
+
+> Pro-фильмы (`status_movie='pro'`) доступны только Pro-пользователям и staff.
+> Simple и анонимы видят только простые фильмы во всех endpoint'ах:
+> `/movie/`, `/movie_language/`, `/moment/`, `/country/{id}/`, `/rating/`, `/history/`, `/favorite_movie/`.
+> Попытка оценить Pro-фильм или добавить его в историю/избранное из Simple-аккаунта возвращает `400`.
+> Pro-видео и кадры (`/movie_language/`, `/moment/`) отдаются как signed URL с `?token=...`;
+> токен живёт `PROTECTED_MEDIA_URL_TTL` секунд (по умолчанию 3600) и привязан к пути файла.
 
 ### Актёры и Режиссёры
 
@@ -162,6 +170,7 @@ python manage.py runserver
 
 > `login` и `register` ограничены rate-limit'ом (`AUTH_THROTTLE_RATE`, по умолчанию `20/min`).
 > Поле `status` при регистрации игнорируется — выдать Pro может только администратор.
+> Access-токен живёт 5 минут; новый получается через `POST /en/token/refresh/`.
 
 ### Регистрация
 
@@ -197,6 +206,16 @@ curl http://localhost:8000/en/movie/ \
   -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
 ```
 
+### Обновление токена
+
+```bash
+curl -X POST http://localhost:8000/en/token/refresh/ \
+  -H "Content-Type: application/json" \
+  -d '{"refresh": "eyJhbGciOiJIUzI1NiIs..."}'
+```
+
+**Ответ:** `{"access": "eyJhbGciOiJIUzI1NiIs..."}`. Если refresh был отозван через `/logout/`, вернётся `401`.
+
 ---
 
 ## 🚀 Production
@@ -205,7 +224,25 @@ curl http://localhost:8000/en/movie/ \
 2. PostgreSQL: задайте `POSTGRES_DB/USER/PASSWORD/HOST/PORT` (без `POSTGRES_DB` используется SQLite).
 3. `python manage.py migrate` и `python manage.py collectstatic --noinput`.
 4. Запуск: `gunicorn my_project.wsgi:application` (WSGI-сервер).
-5. Медиа отдавайте через nginx или S3 — Django раздаёт `media/` только при `DEBUG=True`.
+5. **Не отдавайте `media/` напрямую через nginx** — иначе Pro-видео/кадры утекут по прямым URL.
+   Все запросы `/media/` должны проходить через Django. Для production включите
+   `USE_X_ACCEL_REDIRECT=True` и настройте nginx:
+
+   ```nginx
+   location /media/ {
+       proxy_pass http://127.0.0.1:8000;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Proto $scheme;
+   }
+
+   location /__protected_media__/ {
+       internal;
+       alias /srv/movie_7/my_project/media/;
+   }
+   ```
+
+   Без `X-Accel-Redirect` Django отдаёт файлы сам через `FileResponse` — проще, но медленнее.
+   Signed URL для Pro-файлов живут `PROTECTED_MEDIA_URL_TTL` секунд (по умолчанию 3600).
 6. HTTPS: `SECURE_SSL_REDIRECT=True`, `SESSION_COOKIE_SECURE=True`,
    `CSRF_COOKIE_SECURE=True`, `SECURE_HSTS_SECONDS=31536000` (включаются при `DEBUG=False`,
    можно переопределить в env). За прокси — `USE_X_FORWARDED_PROTO=True`.
@@ -320,6 +357,7 @@ python manage.py test movie --verbosity=2
 | `RegisterTest` | 3 | Регистрация + запрет `status=pro` |
 | `LoginTest` | 3 | Вход в систему |
 | `LogoutTest` | 3 | Выход из системы |
+| `TokenRefreshTest` | 4 | Обновление access-токена, blacklist |
 | `MovieAPITest` | 5 | CRUD фильмов, поиск, фильтры |
 | `CountryAPITest` | 2 | API стран |
 | `RatingAPITest` | 6 | Рейтинги, дубли, ответы на отзывы |
@@ -328,13 +366,15 @@ python manage.py test movie --verbosity=2
 | `ProfileAPITest` | 2 | Профиль пользователя |
 | `DirectorActorGenreAPITest` | 7 | Справочники: запись только staff |
 | `ProContentTest` | 7 | Pro/Simple ограничение контента |
+| `ProContentLeakTest` | 10 | Pro-контент не утекает через вспомогательные endpoint'ы |
+| `ProtectedMediaTest` | 10 | Signed URL, запрет прямого доступа, X-Accel, path traversal |
 | `RatingOwnershipTest` | 3 | Только автор меняет свой отзыв |
 | `ProfileStatusTest` | 1 | Запрет самоповышения статуса |
 | `FavoriteOwnershipTest` | 2 | Избранное привязано к своему аккаунту |
 | `PasswordValidationTest` | 1 | Слабые пароли отклоняются |
 | `YearFilterTest` | 3 | Фильтры по году |
 
-**Итого: 72 теста ✅** (покрытие ~99%)
+**Итого: 96 тестов ✅** (покрытие ~98%)
 
 ---
 
@@ -365,7 +405,7 @@ movie_7/
         ├── paginations.py        # Пагинация
         ├── permissions.py        # Кастомные права
         ├── translation.py        # Переводы (en/ru/ky)
-        ├── tests.py              # 72 теста
+        ├── tests.py              # 96 тестов
         ├── apps.py
         └── migrations/
             ├── 0001_initial.py

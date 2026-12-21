@@ -1,10 +1,13 @@
 from rest_framework import serializers
+from drf_spectacular.utils import extend_schema_field
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
                      MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
+from .media_views import protected_media_url
+from .permissions import has_pro_access
 
 
 # ==================== АУТЕНТИФИКАЦИЯ ====================
@@ -163,6 +166,14 @@ class RatingSerializer(serializers.ModelSerializer):
         movie = attrs.get('movie', getattr(self.instance, 'movie', None))
         parent = attrs.get('parent', getattr(self.instance, 'parent', None))
 
+        protected_movie = movie or (parent.movie if parent is not None else None)
+        if (protected_movie is not None
+                and protected_movie.status_movie == 'pro'
+                and not has_pro_access(request.user)):
+            raise serializers.ValidationError(
+                {'movie': 'Фильм доступен только Pro-пользователям.'}
+            )
+
         if parent is not None:
             if movie is not None and parent.movie_id != movie.id:
                 raise serializers.ValidationError(
@@ -186,17 +197,33 @@ class RatingSerializer(serializers.ModelSerializer):
 # ==================== ФИЛЬМЫ ====================
 
 class MovieLanguageSerializer(serializers.ModelSerializer):
-    """Язык и видеофайл фильма"""
+    """Язык и видеофайл фильма. Для Pro-фильма возвращается signed URL."""
     class Meta:
         model = MovieLanguage
         fields = ['id', 'movie', 'language', 'video']
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.video and instance.movie.status_movie == 'pro':
+            data['video'] = protected_media_url(
+                instance.video.name, self.context.get('request')
+            )
+        return data
+
 
 class MomentsSerializer(serializers.ModelSerializer):
-    """Кадр/скриншот из фильма"""
+    """Кадр/скриншот из фильма. Для Pro-фильма возвращается signed URL."""
     class Meta:
         model = Moments
         fields = ['id', 'movie', 'movie_moment']
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.movie_moment and instance.movie.status_movie == 'pro':
+            data['movie_moment'] = protected_media_url(
+                instance.movie_moment.name, self.context.get('request')
+            )
+        return data
 
 
 class MovieListSerializer(serializers.ModelSerializer):
@@ -239,12 +266,21 @@ class MovieDetailSerializer(serializers.ModelSerializer):
 # ==================== СТРАНА (с фильмами) ====================
 
 class CountryDetailSerializer(serializers.ModelSerializer):
-    """Страна с вложенными фильмами"""
-    countries = MovieListSerializer(read_only=True, many=True)
+    """Страна с вложенными фильмами (Pro-фильмы скрыты от Simple и анонимов)"""
+    countries = serializers.SerializerMethodField()
 
     class Meta:
         model = Country
         fields = ['id', 'country_name', 'countries']
+
+    @extend_schema_field(MovieListSerializer(many=True))
+    def get_countries(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        movies = list(obj.countries.all())
+        if not has_pro_access(user):
+            movies = [movie for movie in movies if movie.status_movie == 'simple']
+        return MovieListSerializer(movies, many=True, context=self.context).data
 
 
 # ==================== ИЗБРАННОЕ ====================
@@ -270,6 +306,11 @@ class FavoriteMovieSerializer(serializers.ModelSerializer):
         if request is None or not request.user.is_authenticated or movie is None:
             return attrs
 
+        if movie.status_movie == 'pro' and not has_pro_access(request.user):
+            raise serializers.ValidationError(
+                {'movie': 'Фильм доступен только Pro-пользователям.'}
+            )
+
         duplicates = FavoriteMovie.objects.filter(
             favorite__user=request.user, movie=movie
         )
@@ -285,10 +326,32 @@ class FavoriteMovieSerializer(serializers.ModelSerializer):
 # ==================== ИСТОРИЯ ====================
 
 class HistorySerializer(serializers.ModelSerializer):
-    """История просмотров. При чтении — вложенный фильм, при записи — id фильма"""
-    movie_detail = MovieListSerializer(source='movie', read_only=True)
+    """История просмотров. При чтении — вложенный фильм, при записи — id фильма.
+    Pro-фильм недоступен Simple-пользователю ни на чтение, ни на запись."""
+    movie_detail = serializers.SerializerMethodField()
 
     class Meta:
         model = History
         fields = ['id', 'user', 'movie', 'movie_detail', 'viewed_at']
         read_only_fields = ['id', 'user', 'viewed_at']
+
+    def validate(self, attrs):
+        request = self.context.get('request')
+        if request is None or not request.user.is_authenticated:
+            return attrs
+        movie = attrs.get('movie', getattr(self.instance, 'movie', None))
+        if (movie is not None
+                and movie.status_movie == 'pro'
+                and not has_pro_access(request.user)):
+            raise serializers.ValidationError(
+                {'movie': 'Фильм доступен только Pro-пользователям.'}
+            )
+        return attrs
+
+    @extend_schema_field(MovieListSerializer(allow_null=True))
+    def get_movie_detail(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if obj.movie.status_movie == 'pro' and not has_pro_access(user):
+            return None
+        return MovieListSerializer(obj.movie, context=self.context).data

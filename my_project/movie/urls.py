@@ -4,6 +4,7 @@ URL-маршруты приложения movie.
 """
 from django.urls import path, include
 from rest_framework import routers
+from rest_framework_simplejwt.views import TokenRefreshView
 from .views import (RegisterView, CustomLoginView, LogoutView,
                     ProfileViewSet, CountryAPIView, CountryDetailAPIView,
                     DirectorViewSet, ActorViewSet, GenreViewSet,
@@ -29,6 +30,7 @@ urlpatterns = [
     # Аутентификация
     path('register/', RegisterView.as_view(), name='register'),
     path('login/', CustomLoginView.as_view(), name='login'),
+    path('token/refresh/', TokenRefreshView.as_view(), name='token-refresh'),
     path('logout/', LogoutView.as_view(), name='logout'),
 
     # Фильмы

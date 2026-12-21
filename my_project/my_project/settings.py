@@ -188,6 +188,14 @@ STORAGES = {
 MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 MEDIA_URL = '/media/'
 
+# Защищённые media: Pro-видео/кадры отдаются только по signed URL.
+USE_X_ACCEL_REDIRECT = env_bool('USE_X_ACCEL_REDIRECT', False)
+PROTECTED_MEDIA_ACCEL_PREFIX = os.getenv(
+    'PROTECTED_MEDIA_ACCEL_PREFIX', '/__protected_media__/'
+)
+PROTECTED_MEDIA_URL_TTL = int(os.getenv('PROTECTED_MEDIA_URL_TTL', '3600'))
+PROTECTED_MEDIA_SALT = 'protected-media'
+
 # Default primary key field type
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

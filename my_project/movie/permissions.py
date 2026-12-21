@@ -1,17 +1,24 @@
 from rest_framework import permissions
 
 
+def has_pro_access(user):
+    """Доступ к Pro-контенту: Pro-пользователи и staff. Simple и анонимы — нет."""
+    return bool(
+        user
+        and user.is_authenticated
+        and (user.status == 'pro' or user.is_staff)
+    )
+
+
 class CheckStatus(permissions.BasePermission):
-    """Pro-пользователи видят весь контент. Simple — только простой (бесплатный)"""
+    """Pro-пользователи и staff видят весь контент. Simple — только бесплатный."""
 
     def has_permission(self, request, view):
         return True
 
     def has_object_permission(self, request, view, obj):
-        # Pro-пользователи видят всё
-        if request.user.is_authenticated and request.user.status == 'pro':
+        if has_pro_access(request.user):
             return True
-        # Simple и неавторизованные — только бесплатный контент
         if obj.status_movie == 'simple':
             return True
         return False
