@@ -1,15 +1,29 @@
 from rest_framework import viewsets, generics, permissions, status
+from rest_framework.authentication import SessionAuthentication
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework.throttling import ScopedRateThrottle
+from django.conf import settings
+from django.db import IntegrityError, transaction
+from django.db.models import Avg, Count, Q
+from django.contrib.auth.tokens import default_token_generator
+from django.core.mail import send_mail
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.filters import OrderingFilter, SearchFilter
+from drf_spectacular.utils import extend_schema
 
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
                      MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
 from .serializers import (UserSerializer, LoginSerializer, LogoutSerializer,
+                          SocialTokenSerializer, PasswordChangeSerializer,
+                          PasswordResetRequestSerializer,
+                          PasswordResetConfirmSerializer,
                           ProfileSerializer, CountrySerializer,
                           CountryDetailSerializer, DirectorSerializer,
                           ActorSerializer, GenreSerializer, MovieListSerializer,
@@ -21,6 +35,7 @@ from .filter import MovieFilter, ActorFilter
 from .paginations import MoviePagination
 from .permissions import (CheckStatus, IsAdminOrReadOnly, IsOwnerOrReadOnly,
                           has_pro_access)
+from .throttles import WriteScopedRateThrottle
 
 
 # ==================== АУТЕНТИФИКАЦИЯ ====================
@@ -61,10 +76,104 @@ class LogoutView(APIView):
     serializer_class = LogoutSerializer
 
     def post(self, request):
-        serializer = LogoutSerializer(data=request.data)
+        serializer = LogoutSerializer(
+            data=request.data, context={'request': request}
+        )
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response({'detail': 'Вы успешно вышли.'}, status=status.HTTP_200_OK)
+
+
+class SocialTokenView(APIView):
+    """POST /token/social — обмен Django-сессии (после OAuth Google/GitHub
+    через allauth) на пару JWT. Требует session cookie и CSRF-токен."""
+    permission_classes = [permissions.IsAuthenticated]
+    authentication_classes = [JWTAuthentication, SessionAuthentication]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'auth'
+    serializer_class = SocialTokenSerializer
+
+    @extend_schema(request=None, responses=SocialTokenSerializer)
+    def post(self, request):
+        user = request.user
+        refresh = RefreshToken.for_user(user)
+        serializer = SocialTokenSerializer({
+            'user': user,
+            'access': str(refresh.access_token),
+            'refresh': str(refresh),
+        })
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+
+class PasswordChangeView(APIView):
+    """POST /password/change — смена пароля (только для авторизованных).
+    После смены все refresh-токены пользователя отзываются."""
+    permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password'
+    serializer_class = PasswordChangeSerializer
+
+    def post(self, request):
+        serializer = PasswordChangeSerializer(
+            data=request.data, context={'request': request}
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({'detail': 'Пароль успешно изменён.'},
+                        status=status.HTTP_200_OK)
+
+
+class PasswordResetRequestView(APIView):
+    """POST /password/reset — отправляет письмо с uid и token для сброса пароля.
+    Ответ одинаковый для существующего и неизвестного email."""
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password'
+    serializer_class = PasswordResetRequestSerializer
+
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        email = serializer.validated_data['email']
+        users = Profile.objects.filter(email__iexact=email, is_active=True)
+        for user in users:
+            uid = urlsafe_base64_encode(force_bytes(user.pk))
+            token = default_token_generator.make_token(user)
+            send_mail(
+                subject='Сброс пароля Movie Platform',
+                message=(
+                    'Здравствуйте!\n\n'
+                    'Вы запросили сброс пароля на Movie Platform.\n'
+                    f'uid: {uid}\n'
+                    f'token: {token}\n\n'
+                    'Отправьте POST /en/password/reset/confirm/ с полями '
+                    'uid, token и new_password.\n'
+                    'Если вы не запрашивали сброс, проигнорируйте это письмо.'
+                ),
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[user.email],
+                fail_silently=False,
+            )
+        return Response(
+            {'detail': 'Если аккаунт с таким email существует, письмо отправлено.'},
+            status=status.HTTP_200_OK,
+        )
+
+
+class PasswordResetConfirmView(APIView):
+    """POST /password/reset/confirm — устанавливает новый пароль по uid + token.
+    После сброса все refresh-токены пользователя отзываются."""
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'password'
+    serializer_class = PasswordResetConfirmSerializer
+
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({'detail': 'Пароль успешно сброшен.'},
+                        status=status.HTTP_200_OK)
 
 
 # ==================== ПРОФИЛЬ ====================
@@ -74,6 +183,8 @@ class ProfileViewSet(viewsets.ModelViewSet):
     Создание профилей доступно только через /register/."""
     serializer_class = ProfileSerializer
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [WriteScopedRateThrottle]
+    throttle_scope = 'upload'
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
@@ -95,15 +206,11 @@ class CountryAPIView(generics.ListAPIView):
 
 
 class CountryDetailAPIView(generics.RetrieveAPIView):
-    """GET /country/{id}/ — детали страны со списком фильмов.
+    """GET /country/{id}/ — детали страны с пагинированным списком фильмов.
     Pro-фильмы скрыты от Simple и анонимов."""
+    queryset = Country.objects.all()
     serializer_class = CountryDetailSerializer
     permission_classes = [permissions.AllowAny]
-
-    def get_queryset(self):
-        return Country.objects.prefetch_related(
-            'countries__country', 'countries__genre'
-        )
 
 
 class DirectorViewSet(viewsets.ModelViewSet):
@@ -159,9 +266,16 @@ class MovieDetailAPIView(generics.RetrieveAPIView):
     permission_classes = [permissions.AllowAny, CheckStatus]
 
     def get_queryset(self):
-        return Movie.objects.all().prefetch_related(
+        return Movie.objects.annotate(
+            annotated_avg_rating=Avg(
+                'ratings__stars', filter=Q(ratings__parent__isnull=True)
+            ),
+            annotated_count_people=Count(
+                'ratings', filter=Q(ratings__parent__isnull=True)
+            ),
+        ).prefetch_related(
             'country', 'genre', 'director', 'actor',
-            'languages__movie', 'moments__movie', 'ratings__user'
+            'languages__movie', 'moments__movie'
         )
 
 
@@ -203,6 +317,8 @@ class RatingViewSet(viewsets.ModelViewSet):
     Оценки Pro-фильмов скрыты от Simple и анонимов."""
     serializer_class = RatingSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly, IsOwnerOrReadOnly]
+    throttle_classes = [WriteScopedRateThrottle]
+    throttle_scope = 'rating'
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
@@ -218,10 +334,21 @@ class RatingViewSet(viewsets.ModelViewSet):
 
 # ==================== ИЗБРАННОЕ ====================
 
+def get_or_create_favorite(user):
+    """Возвращает список избранного пользователя, устойчиво к гонке на OneToOne."""
+    try:
+        with transaction.atomic():
+            return Favorite.objects.get_or_create(user=user)
+    except IntegrityError:
+        return Favorite.objects.get(user=user), False
+
+
 class FavoriteViewSet(viewsets.ModelViewSet):
     """Списки избранного. Только свои. POST идемпотентен."""
     serializer_class = FavoriteSerializer
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [WriteScopedRateThrottle]
+    throttle_scope = 'favorite'
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
@@ -229,7 +356,7 @@ class FavoriteViewSet(viewsets.ModelViewSet):
         return Favorite.objects.filter(user=self.request.user)
 
     def create(self, request, *args, **kwargs):
-        favorite, created = Favorite.objects.get_or_create(user=request.user)
+        favorite, created = get_or_create_favorite(request.user)
         serializer = self.get_serializer(favorite)
         status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(serializer.data, status=status_code)
@@ -240,6 +367,8 @@ class FavoriteMovieViewSet(viewsets.ModelViewSet):
     Pro-фильмы скрыты от Simple-пользователей."""
     serializer_class = FavoriteMovieSerializer
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [WriteScopedRateThrottle]
+    throttle_scope = 'favorite'
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
@@ -252,7 +381,7 @@ class FavoriteMovieViewSet(viewsets.ModelViewSet):
         return queryset
 
     def perform_create(self, serializer):
-        favorite, _ = Favorite.objects.get_or_create(user=self.request.user)
+        favorite, _ = get_or_create_favorite(self.request.user)
         serializer.save(favorite=favorite)
 
 
@@ -263,6 +392,8 @@ class HistoryViewSet(viewsets.ModelViewSet):
     Pro-фильмы скрыты от Simple-пользователей."""
     serializer_class = HistorySerializer
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [WriteScopedRateThrottle]
+    throttle_scope = 'history'
 
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):

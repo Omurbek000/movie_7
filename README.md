@@ -11,7 +11,7 @@
 [![JWT](https://img.shields.io/badge/JWT-SimpleJWT-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)](https://django-rest-framework-simplejwt.readthedocs.io/)
 [![Swagger](https://img.shields.io/badge/Swagger-UI-85EA2D?style=for-the-badge&logo=openapiinitiative&logoColor=black)](http://localhost:8000/en/docs/)
 
-[![Tests](https://img.shields.io/badge/Tests-96%20✅-44CC11?style=for-the-badge)](#-тесты)
+[![Tests](https://img.shields.io/badge/Tests-156%20✅-44CC11?style=for-the-badge)](#-тесты)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](#)
 
@@ -49,17 +49,18 @@
 | Функция | Описание |
 |---------|----------|
 | 🔑 **JWT Аутентификация** | Регистрация, вход, выход, blacklist токенов |
-| 🎭 **Соцсети** | Google, GitHub через django-allauth (провайдер настраивается в админке) |
+| 🎭 **Соцсети** | Google, GitHub через django-allauth + обмен OAuth-сессии на JWT |
 | 🌍 **Мультиязычность** | 3 языка: English, Русский, Кыргызча |
 | 📄 **Swagger Docs** | Автоматическая документация API |
 | 🔍 **Фильтрация** | По жанру, году, стране, режиссёру, актёру |
 | 📖 **Поиск** | По названию фильма, описанию, имени режиссёра/актёра |
-| 📑 **Пагинация** | Настраиваемая пагинация списков |
-| ⭐ **Рейтинги** | Оценки от 1 до 10 с комментариями |
+| 📑 **Пагинация** | Настраиваемая пагинация списков и вложенных коллекций |
+| ⭐ **Рейтинги** | Оценки от 1 до 10 с комментариями (вложенность до 3 уровней, без циклов) |
 | ❤️ **Избранное** | Персональные списки избранных фильмов |
 | 📊 **История** | Отслеживание просмотренных фильмов (много записей) |
 | 🛡️ **Permissions** | Pro/Simple статусы; запись каталога — только staff |
-| 🚦 **Rate limit** | Ограничение попыток на login/register |
+| 🚦 **Rate limit** | Лимиты на login/register, пароли и write-запросы; общий Redis-кэш в production |
+| 📦 **Загрузки** | Лимиты размера, формата и разрешения изображений; отдельный лимит и форматы для видео |
 | 🐘 **PostgreSQL** | Опционально через env (SQLite по умолчанию) |
 | 🎨 **Admin** | Полная админ-панель с инлайнами |
 
@@ -121,14 +122,18 @@ python manage.py runserver
 | `POST` | `/en/register/` | Регистрация | ❌ |
 | `POST` | `/en/login/` | Вход | ❌ |
 | `POST` | `/en/token/refresh/` | Обновить access-токен | ❌ |
+| `POST` | `/en/token/social/` | Обмен OAuth-сессии (allauth) на JWT | session + CSRF |
 | `POST` | `/en/logout/` | Выход | ✅ |
+| `POST` | `/en/password/change/` | Смена пароля | ✅ |
+| `POST` | `/en/password/reset/` | Запрос письма для сброса пароля | ❌ |
+| `POST` | `/en/password/reset/confirm/` | Установка нового пароля по `uid` + `token` | ❌ |
 
 ### Фильмы
 
 | Метод | URL | Описание | Авторизация |
 |-------|-----|----------|-------------|
 | `GET` | `/en/movie/` | Список фильмов | ❌ |
-| `GET` | `/en/movie/{id}/` | Детали фильма | ❌ |
+| `GET` | `/en/movie/{id}/` | Детали фильма + пагинированные отзывы (`?page=&page_size=`) | ❌ |
 
 > Pro-фильмы (`status_movie='pro'`) доступны только Pro-пользователям и staff.
 > Simple и анонимы видят только простые фильмы во всех endpoint'ах:
@@ -136,6 +141,9 @@ python manage.py runserver
 > Попытка оценить Pro-фильм или добавить его в историю/избранное из Simple-аккаунта возвращает `400`.
 > Pro-видео и кадры (`/movie_language/`, `/moment/`) отдаются как signed URL с `?token=...`;
 > токен живёт `PROTECTED_MEDIA_URL_TTL` секунд (по умолчанию 3600) и привязан к пути файла.
+>
+> Вложенные списки `ratings` в `/movie/{id}/` и `countries` в `/country/{id}/` пагинированы:
+> `?page=1&page_size=10` (по умолчанию 10, максимум 50), ответ — `{count, next, previous, results}`.
 
 ### Актёры и Режиссёры
 
@@ -152,7 +160,7 @@ python manage.py runserver
 |-------|-----|----------|
 | `GET` | `/en/genre/` | Жанры |
 | `GET` | `/en/country/` | Страны |
-| `GET` | `/en/country/{id}/` | Страна + фильмы |
+| `GET` | `/en/country/{id}/` | Страна + пагинированные фильмы (`?page=&page_size=`) |
 
 ### Пользователь
 
@@ -168,9 +176,24 @@ python manage.py runserver
 
 ## 🔐 Аутентификация
 
-> `login` и `register` ограничены rate-limit'ом (`AUTH_THROTTLE_RATE`, по умолчанию `20/min`).
+> `login` и `register` ограничены rate-limit'ом (`AUTH_THROTTLE_RATE`, по умолчанию `20/min`),
+> `password/change` и `password/reset*` — отдельным лимитом (`PASSWORD_THROTTLE_RATE`, `20/min`).
+> Write-запросы (`POST`/`PUT`/`PATCH`/`DELETE`) к `/rating/`, `/history/`, `/favorite*` и `/user/{id}/`
+> ограничены scope'ами `rating` (`30/min`), `history` (`60/min`), `favorite` (`30/min`) и `upload` (`10/min`);
+> лимит считается на пользователя (для анонимов — на IP), `GET`-запросы не ограничиваются, при превышении — `429`.
+> В `DEBUG=False` обязателен `REDIS_URL` (общий кэш для всех gunicorn-воркеров), иначе приложение не стартует;
+> в `DEBUG=True` без `REDIS_URL` используется LocMem.
+> Загрузки: изображения (аватар, постеры, кадры, фото режиссёров/актёров) — только JPEG/PNG/WebP,
+> до 5 МБ и 4096×4096 px; видео — MP4/WebM/MOV до 200 МБ. Лимиты задаются env-переменными
+> `MAX_IMAGE_UPLOAD_SIZE`, `MAX_IMAGE_WIDTH`, `MAX_IMAGE_HEIGHT`, `MAX_VIDEO_UPLOAD_SIZE`;
+> `FILE_UPLOAD_MAX_MEMORY_SIZE` (2.5 МБ) лишь определяет, когда файл буферизуется на диск, а не его максимальный размер.
+> Нарушение лимита/формата возвращает `400`, слишком большой запрос в production отсекает nginx (`413`).
+> В production для писем сброса пароля обязателен реальный `EMAIL_BACKEND` (см. раздел Production);
+> console-backend при `DEBUG=False` запрещён — приложение не стартует.
 > Поле `status` при регистрации игнорируется — выдать Pro может только администратор.
+> Email необязателен, но если указан — должен быть уникальным без учёта регистра (при регистрации и смене профиля); несколько аккаунтов без email допустимы.
 > Access-токен живёт 5 минут; новый получается через `POST /en/token/refresh/`.
+> После смены или сброса пароля все refresh-токены пользователя отзываются (blacklist).
 
 ### Регистрация
 
@@ -216,11 +239,85 @@ curl -X POST http://localhost:8000/en/token/refresh/ \
 
 **Ответ:** `{"access": "eyJhbGciOiJIUzI1NiIs..."}`. Если refresh был отозван через `/logout/`, вернётся `401`.
 
+### Вход через OAuth (Google/GitHub)
+
+OAuth-провайдеры работают через `django-allauth` (HTML-страницы `/en/accounts/...`) и Django-сессии.
+Чтобы получить JWT после успешного соцвхода:
+
+1. Пользователь проходит OAuth: `/en/accounts/google/login/` или `/en/accounts/github/login/`
+   (провайдеры настраиваются в админке allauth в разделе Social applications).
+2. Клиент с cookie сессии вызывает `POST /en/token/social/`, передавая CSRF-токен из cookie
+   `csrftoken` в заголовке `X-CSRFToken`.
+3. В ответ приходят `user`, `access` и `refresh` — далее API вызывается как обычно,
+   с `Authorization: Bearer <access>`.
+
+```bash
+curl -X POST http://localhost:8000/en/token/social/ \
+  -b cookies.txt -c cookies.txt \
+  -H "X-CSRFToken: <csrftoken из cookie>" \
+  -H "Referer: http://localhost:8000/"
+```
+
+**Ответ:**
+```json
+{
+  "user": {
+    "id": 1,
+    "username": "user1",
+    "email": "user@example.com",
+    "first_name": "Иван",
+    "last_name": "Петров",
+    "status": "simple"
+  },
+  "access": "eyJhbGciOiJIUzI1NiIs...",
+  "refresh": "eyJhbGciOiJIUzI1NiIs..."
+}
+```
+
+Без сессии endpoint возвращает `401`; при включённой CSRF-проверке без `X-CSRFToken` — `403`.
+
+### Смена пароля
+
+```bash
+curl -X POST http://localhost:8000/en/password/change/ \
+  -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..." \
+  -H "Content-Type: application/json" \
+  -d '{"old_password": "strongpass123", "new_password": "newstrongpass456"}'
+```
+
+**Ответ:** `{"detail": "Пароль успешно изменён."}`. Неверный `old_password`, слабый новый пароль
+или совпадение с текущим — `400`. Новый пароль проверяется стандартными валидаторами Django.
+
+### Сброс пароля
+
+1. Запросить письмо (одинаковый ответ `200` для существующего и неизвестного email —
+   защита от перечисления пользователей):
+
+```bash
+curl -X POST http://localhost:8000/en/password/reset/ \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com"}'
+```
+
+**Ответ:** `{"detail": "Если аккаунт с таким email существует, письмо отправлено."}`.
+В письме приходят `uid` и `token` (одноразовые, привязаны к текущему паролю).
+
+2. Установить новый пароль:
+
+```bash
+curl -X POST http://localhost:8000/en/password/reset/confirm/ \
+  -H "Content-Type: application/json" \
+  -d '{"uid": "...", "token": "...", "new_password": "newstrongpass456"}'
+```
+
+**Ответ:** `{"detail": "Пароль успешно сброшен."}`. Неверный/просроченный/использованный
+`uid` или `token` и слабый пароль — `400`. После успешного сброса все refresh-токены отзываются.
+
 ---
 
 ## 🚀 Production
 
-1. В `.env`: `DEBUG=False`, надёжный `SECRET_KEY`, реальные `ALLOWED_HOSTS` и `CORS_ALLOWED_ORIGINS`.
+1. В `.env`: `DEBUG=False`, надёжный `SECRET_KEY`, реальные `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `REDIS_URL` (обязателен для общего rate-limit между воркерами; без него старт с `DEBUG=False` падает с `ImproperlyConfigured`) и SMTP-параметры для писем (см. п. 7 — без них старт с `DEBUG=False` тоже невозможен). При необходимости скорректируйте лимиты загрузок: `MAX_IMAGE_UPLOAD_SIZE`, `MAX_IMAGE_WIDTH`, `MAX_IMAGE_HEIGHT`, `MAX_VIDEO_UPLOAD_SIZE`.
 2. PostgreSQL: задайте `POSTGRES_DB/USER/PASSWORD/HOST/PORT` (без `POSTGRES_DB` используется SQLite).
 3. `python manage.py migrate` и `python manage.py collectstatic --noinput`.
 4. Запуск: `gunicorn my_project.wsgi:application` (WSGI-сервер).
@@ -229,6 +326,10 @@ curl -X POST http://localhost:8000/en/token/refresh/ \
    `USE_X_ACCEL_REDIRECT=True` и настройте nginx:
 
    ```nginx
+   # Чуть больше MAX_VIDEO_UPLOAD_SIZE (200 МБ) + запас на multipart-заголовки.
+   # Если увеличиваете MAX_VIDEO_UPLOAD_SIZE, поднимите и это значение.
+   client_max_body_size 210m;
+
    location /media/ {
        proxy_pass http://127.0.0.1:8000;
        proxy_set_header Host $host;
@@ -243,11 +344,16 @@ curl -X POST http://localhost:8000/en/token/refresh/ \
 
    Без `X-Accel-Redirect` Django отдаёт файлы сам через `FileResponse` — проще, но медленнее.
    Signed URL для Pro-файлов живут `PROTECTED_MEDIA_URL_TTL` секунд (по умолчанию 3600).
+   `client_max_body_size` отсекает слишком большие запросы на уровне nginx (`413`) ещё до Django;
+   лимиты изображений/видео (размер, формат, разрешение) дополнительно проверяют валидаторы API и админки.
 6. HTTPS: `SECURE_SSL_REDIRECT=True`, `SESSION_COOKIE_SECURE=True`,
    `CSRF_COOKIE_SECURE=True`, `SECURE_HSTS_SECONDS=31536000` (включаются при `DEBUG=False`,
    можно переопределить в env). За прокси — `USE_X_FORWARDED_PROTO=True`.
-7. Email: укажите SMTP-параметры в env (по умолчанию письма выводятся в консоль).
-8. Соцвходы Google/GitHub требуют создания Social applications в админке allauth.
+7. Email: при `DEBUG=False` `EMAIL_BACKEND` обязателен — без него, а также с `console`/`locmem`/`filebased`/`dummy` приложение падает на старте с `ImproperlyConfigured`. Для SMTP задайте:
+   `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`, `EMAIL_HOST`, `DEFAULT_FROM_EMAIL`, при необходимости `EMAIL_PORT` (например, 587), `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS=True`.
+   В `DEBUG=True` по умолчанию используется console-backend, письма выводятся в консоль.
+8. Соцвходы Google/GitHub требуют создания Social applications в админке allauth;
+   после OAuth-сессии JWT выдаёт `POST /en/token/social/`.
 
 ---
 
@@ -338,6 +444,12 @@ GET /en/actor/?age_gte=30&age_lte=50
 
 # Длинные фильмы (>2 часов), отсортированные по году
 GET /en/movie/?movie_time__gt=120&ordering=-year
+
+# Вторая страница вложенных отзывов фильма
+GET /en/movie/1/?page=2&page_size=5
+
+# Вторая страница вложенных фильмов страны
+GET /en/country/1/?page=2&page_size=5
 ```
 
 ---
@@ -354,16 +466,24 @@ python manage.py test movie --verbosity=2
 |-------|-------|----------|
 | `ModelStrTest` | 13 | `__str__` методы моделей |
 | `MovieRatingTest` | 3 | Подсчёт рейтинга (только корневые оценки) |
-| `RegisterTest` | 3 | Регистрация + запрет `status=pro` |
+| `RegisterTest` | 7 | Регистрация, запрет `status=pro`, уникальность email (регистр не важен) и DB-constraint |
 | `LoginTest` | 3 | Вход в систему |
-| `LogoutTest` | 3 | Выход из системы |
+| `LogoutTest` | 4 | Выход из системы, запрет отзыва чужого refresh-токена |
 | `TokenRefreshTest` | 4 | Обновление access-токена, blacklist |
+| `SocialTokenTest` | 4 | Обмен OAuth-сессии на JWT, CSRF, неавторизованный доступ |
+| `PasswordChangeTest` | 5 | Смена пароля, валидация, отзыв refresh-токенов |
+| `PasswordResetTest` | 6 | Сброс пароля: письмо, uid/token, одноразовость, отзыв токенов |
+| `SettingsFailFastTest` | 6 | Production fail-fast: `EMAIL_BACKEND`, запрет dev-backends, SMTP-параметры |
 | `MovieAPITest` | 5 | CRUD фильмов, поиск, фильтры |
 | `CountryAPITest` | 2 | API стран |
-| `RatingAPITest` | 6 | Рейтинги, дубли, ответы на отзывы |
+| `NestedPaginationQueryTest` | 5 | Пагинация вложенных фильмов/отзывов, query-count тесты, аннотации рейтинга в админке |
+| `RatingAPITest` | 9 | Рейтинги, дубли, ответы, запрет self/циклов и глубины > 3 |
 | `FavoriteAPITest` | 5 | Избранное и идемпотентность |
+| `UniquenessRaceTest` | 7 | Гонки уникальности: `IntegrityError` → `400`/`200`, транзакция остаётся рабочей |
+| `WriteThrottleTest` | 5 | Лимиты `rating`/`history`/`favorite`/`upload`, `429`, чтение не ограничено |
+| `UploadLimitsTest` | 12 | Лимиты загрузок: размер, формат (Pillow/расширение), разрешение изображений и видео |
 | `HistoryAPITest` | 3 | История просмотров (несколько записей) |
-| `ProfileAPITest` | 2 | Профиль пользователя |
+| `ProfileAPITest` | 4 | Профиль пользователя, смена email и запрет дублей |
 | `DirectorActorGenreAPITest` | 7 | Справочники: запись только staff |
 | `ProContentTest` | 7 | Pro/Simple ограничение контента |
 | `ProContentLeakTest` | 10 | Pro-контент не утекает через вспомогательные endpoint'ы |
@@ -374,7 +494,7 @@ python manage.py test movie --verbosity=2
 | `PasswordValidationTest` | 1 | Слабые пароли отклоняются |
 | `YearFilterTest` | 3 | Фильтры по году |
 
-**Итого: 96 тестов ✅** (покрытие ~98%)
+**Итого: 156 тестов ✅** (покрытие ~98%)
 
 ---
 
@@ -405,12 +525,15 @@ movie_7/
         ├── paginations.py        # Пагинация
         ├── permissions.py        # Кастомные права
         ├── translation.py        # Переводы (en/ru/ky)
-        ├── tests.py              # 96 тестов
+        ├── validators.py         # Валидаторы загрузок (изображения/видео)
+        ├── tests.py              # 156 тестов
         ├── apps.py
         └── migrations/
             ├── 0001_initial.py
             ├── 0002_*_ky.py     # Миграция для кыргызского
-            └── 0003_*_more.py   # История (FK), уникальность оценок/избранного
+            ├── 0003_*_more.py   # История (FK), уникальность оценок/избранного
+            ├── 0004_*.py        # Уникальность непустого email (case-insensitive)
+            └── 0005_*.py        # Валидаторы загрузок (validators полей)
 ```
 
 ---
@@ -427,10 +550,11 @@ movie_7/
 | django-filter | 26.2 | Фильтрация API |
 | modeltranslation | 0.20.6 | Мультиязычность |
 | drf-spectacular | 0.30.0 | Swagger-документация |
-| Pillow | 13.0.0 | Загрузка изображений |
+| Pillow | 13.0.0 | Загрузка и валидация изображений |
 | psycopg | 3.3.10 | PostgreSQL (опционально) |
 | WhiteNoise | 6.12.0 | Раздача статики |
 | Gunicorn | 27.0.1 | WSGI-сервер |
+| redis | 8.2.1 | Общий кэш для rate-limit (RedisCache) |
 
 ---
 

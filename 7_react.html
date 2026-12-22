@@ -451,7 +451,7 @@ function App() {
       <h1 className="main-title fade-in d1">Movie Platform API</h1>
       <p className="subtitle fade-in d2">Полнофункциональный REST API для платформы фильмов</p>
       <div className="stats-row fade-in d3">
-        <div className="stat-item"><div className="stat-number">96</div><div className="stat-label">Тестов</div></div>
+        <div className="stat-item"><div className="stat-number">156</div><div className="stat-label">Тестов</div></div>
         <div className="stat-item"><div className="stat-number">3</div><div className="stat-label">Языка</div></div>
         <div className="stat-item"><div className="stat-number">30+</div><div className="stat-label">Эндпоинтов</div></div>
         <div className="stat-item"><div className="stat-number">100%</div><div className="stat-label">REST API</div></div>
@@ -479,7 +479,7 @@ function App() {
       <div className="feature-grid">
         <div className="feature-card fade-in d1"><span className="feature-icon">🎭</span><div className="feature-title">Социальная авторизация</div><div className="feature-desc">Вход через Google и GitHub через django-allauth</div></div>
         <div className="feature-card fade-in d2"><span className="feature-icon">🔍</span><div className="feature-title">Фильтрация и поиск</div><div className="feature-desc">По жанру, году, стране, режиссёру, актёру. Полнотекстовый поиск</div></div>
-        <div className="feature-card fade-in d3"><span className="feature-icon">📑</span><div className="feature-title">Пагинация</div><div className="feature-desc">Настраиваемая пагинация списков</div></div>
+        <div className="feature-card fade-in d3"><span className="feature-icon">📑</span><div className="feature-title">Пагинация</div><div className="feature-desc">Настраиваемая пагинация списков и вложенных отзывов/фильмов</div></div>
         <div className="feature-card fade-in d4"><span className="feature-icon">⭐</span><div className="feature-title">Рейтинги и отзывы</div><div className="feature-desc">Оценки 1-10 с комментариями. Автоподсчёт среднего</div></div>
         <div className="feature-card fade-in d5"><span className="feature-icon">❤️</span><div className="feature-title">Избранное</div><div className="feature-desc">Персональные списки избранных фильмов</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">📊</span><div className="feature-title">История просмотров</div><div className="feature-desc">Отслеживание просмотренных фильмов</div></div>
@@ -558,10 +558,12 @@ function App() {
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── paginations.py&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Пагинация</span><br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── permissions.py&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Кастомные права</span><br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── translation.py&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># en/ru/ky</span><br/>
-        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── tests.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># 96 тестов</span><br/>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── validators.py&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Валидаторы загрузок</span><br/>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── tests.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># 156 тестов</span><br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└── migrations/<br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── 0001_initial.py<br/>
-        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└── 0002_*_ky.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Кыргызский</span>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── 0004_*.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Уникальность email</span><br/>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└── 0005_*.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Валидаторы загрузок</span>
       </div>
       <div className="feature-grid" style={{marginTop:30}}>
         <div className="feature-card fade-in d2"><span className="feature-icon">🗂️</span><div className="feature-title">Модульная архитектура</div><div className="feature-desc">Чистое разделение на приложения</div></div>
@@ -575,21 +577,24 @@ function App() {
       <h2 className="slide-title fade-in" style={{display:'inline-block'}}>Тестирование</h2>
       <p style={{color:'rgba(200,220,240,0.6)',marginBottom:30}} className="fade-in d1">Полное покрытие ключевых модулей</p>
       <div className="stats-row fade-in d2">
-        <div className="stat-item"><div className="stat-number">96</div><div className="stat-label">Всего тестов</div></div>
+        <div className="stat-item"><div className="stat-number">156</div><div className="stat-label">Всего тестов</div></div>
         <div className="stat-item"><div className="stat-number">13</div><div className="stat-label">ModelStrTest</div></div>
-        <div className="stat-item"><div className="stat-number">9</div><div className="stat-label">Auth (register/login/logout)</div></div>
-        <div className="stat-item"><div className="stat-number">33</div><div className="stat-label">Movie & CRUD</div></div>
+        <div className="stat-item"><div className="stat-number">29</div><div className="stat-label">Auth (JWT/OAuth/пароли)</div></div>
+        <div className="stat-item"><div className="stat-number">38</div><div className="stat-label">Movie & CRUD</div></div>
       </div>
       <div className="feature-grid" style={{marginTop:40,textAlign:'left'}}>
         <div className="feature-card fade-in d3"><span className="feature-icon">✅</span><div className="feature-title">ProContentTest — 7</div><div className="feature-desc">Pro/Simple ограничение контента</div></div>
         <div className="feature-card fade-in d4"><span className="feature-icon">🔐</span><div className="feature-title">Ownership — 6</div><div className="feature-desc">Rating 3 · Favorite 2 · ProfileStatus 1</div></div>
         <div className="feature-card fade-in d5"><span className="feature-icon">🔍</span><div className="feature-title">YearFilter — 3</div><div className="feature-desc">Фильтры по году</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">🔑</span><div className="feature-title">PasswordValidation — 1</div><div className="feature-desc">Слабые пароли отклоняются</div></div>
+        <div className="feature-card fade-in d6"><span className="feature-icon">📦</span><div className="feature-title">UploadLimitsTest — 12</div><div className="feature-desc">Лимиты размера, формата и разрешения изображений и видео</div></div>
+        <div className="feature-card fade-in d6"><span className="feature-icon">📧</span><div className="feature-title">SettingsFailFastTest — 6</div><div className="feature-desc">Email fail-fast в production</div></div>
+        <div className="feature-card fade-in d6"><span className="feature-icon">⚡</span><div className="feature-title">NestedPaginationQueryTest — 5</div><div className="feature-desc">Пагинация вложенных списков и query-count тесты</div></div>
       </div>
       <div className="code-block fade-in d7" style={{textAlign:'left',marginTop:30}}>
         <span style={{color:'#6272a4'}}># Запуск тестов</span><br/>
         $ python manage.py test movie --verbosity=2<br/><br/>
-        <span style={{color:'#6272a4'}}># Результат: 96 tests passed ✅</span>
+        <span style={{color:'#6272a4'}}># Результат: 156 tests passed ✅</span>
       </div>
       <p style={{marginTop:40,fontSize:'1.2rem',color:'#00d4ff'}} className="fade-in d7">🎬 Сделано с ❤️ для Movie Platform</p>
       <p style={{marginTop:10,fontSize:'0.9rem',color:'rgba(200,220,240,0.4)'}} className="fade-in d7">github.com/Omurbek000/movie_7</p>

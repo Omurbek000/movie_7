@@ -2,15 +2,37 @@ from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken, OutstandingToken,
+)
 from django.contrib.auth import authenticate
+from django.db import IntegrityError, transaction
 from django.contrib.auth.password_validation import validate_password
+from django.contrib.auth.tokens import default_token_generator
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
-                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
+                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History,
+                     MAX_RATING_DEPTH)
 from .media_views import protected_media_url
+from .paginations import MoviePagination
 from .permissions import has_pro_access
 
 
 # ==================== АУТЕНТИФИКАЦИЯ ====================
+
+def validate_unique_email(email, instance=None):
+    """Email необязателен, но если указан — должен быть уникальным без учёта регистра."""
+    if not email:
+        return email
+    queryset = Profile.objects.filter(email__iexact=email)
+    if instance is not None and instance.pk:
+        queryset = queryset.exclude(pk=instance.pk)
+    if queryset.exists():
+        raise serializers.ValidationError('Пользователь с таким email уже существует.')
+    return email
+
 
 class UserSerializer(serializers.ModelSerializer):
     """Сериализатор регистрации пользователя. Возвращает JWT-токены после создания"""
@@ -23,13 +45,22 @@ class UserSerializer(serializers.ModelSerializer):
             'status': {'read_only': True},
         }
 
+    def validate_email(self, value):
+        return validate_unique_email(value)
+
     def validate_password(self, value):
         validate_password(value)
         return value
 
     def create(self, validated_data):
-        user = Profile.objects.create_user(**validated_data)
-        return user
+        try:
+            with transaction.atomic():
+                user = Profile.objects.create_user(**validated_data)
+                return user
+        except IntegrityError:
+            raise serializers.ValidationError(
+                'Не удалось создать пользователя: username или email уже занят.'
+            )
 
     def to_representation(self, instance):
         refresh = RefreshToken.for_user(instance)
@@ -84,13 +115,115 @@ class LogoutSerializer(serializers.Serializer):
     def validate(self, data):
         try:
             token = RefreshToken(data['refresh'])
-            return data
         except TokenError:
             raise serializers.ValidationError({'detail': 'Недействительный токен.'})
+        request = self.context.get('request')
+        if (request is not None
+                and str(token.get('user_id')) != str(request.user.id)):
+            raise serializers.ValidationError(
+                {'detail': 'Нельзя отозвать чужой токен.'}
+            )
+        return data
 
     def save(self):
         token = RefreshToken(self.validated_data['refresh'])
         token.blacklist()
+
+
+class SocialTokenUserSerializer(serializers.ModelSerializer):
+    """Пользователь в ответе обмена OAuth-сессии на JWT"""
+    class Meta:
+        model = Profile
+        fields = ['id', 'username', 'email', 'first_name', 'last_name', 'status']
+
+
+class SocialTokenSerializer(serializers.Serializer):
+    """Ответ обмена Django-сессии (после OAuth через allauth) на JWT"""
+    user = SocialTokenUserSerializer(read_only=True)
+    access = serializers.CharField(read_only=True)
+    refresh = serializers.CharField(read_only=True)
+
+
+def revoke_user_tokens(user):
+    """Добавляет все активные refresh-токены пользователя в blacklist."""
+    for token in OutstandingToken.objects.filter(user=user):
+        BlacklistedToken.objects.get_or_create(token=token)
+
+
+class PasswordChangeSerializer(serializers.Serializer):
+    """Смена пароля авторизованным пользователем"""
+    old_password = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True)
+
+    def validate_old_password(self, value):
+        if not self.context['request'].user.check_password(value):
+            raise serializers.ValidationError('Неверный текущий пароль.')
+        return value
+
+    def validate(self, attrs):
+        user = self.context['request'].user
+        if attrs['old_password'] == attrs['new_password']:
+            raise serializers.ValidationError(
+                {'new_password': 'Новый пароль должен отличаться от старого.'}
+            )
+        try:
+            validate_password(attrs['new_password'], user=user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                {'new_password': list(exc.messages)}
+            )
+        return attrs
+
+    def save(self):
+        user = self.context['request'].user
+        user.set_password(self.validated_data['new_password'])
+        user.save(update_fields=['password'])
+        revoke_user_tokens(user)
+        return user
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    """Запрос сброса пароля по email"""
+    email = serializers.EmailField()
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    """Установка нового пароля по uid + token из письма"""
+    uid = serializers.CharField()
+    token = serializers.CharField()
+    new_password = serializers.CharField(write_only=True)
+
+    def validate(self, attrs):
+        try:
+            user_id = urlsafe_base64_decode(attrs['uid']).decode()
+        except (TypeError, ValueError, OverflowError):
+            user_id = None
+
+        user = None
+        if user_id and user_id.isdigit():
+            user = Profile.objects.filter(
+                pk=int(user_id), is_active=True
+            ).first()
+        if user is None or not default_token_generator.check_token(user, attrs['token']):
+            raise serializers.ValidationError(
+                {'token': 'Недействительный или просроченный токен.'}
+            )
+
+        try:
+            validate_password(attrs['new_password'], user=user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                {'new_password': list(exc.messages)}
+            )
+        attrs['user'] = user
+        return attrs
+
+    def save(self):
+        user = self.validated_data['user']
+        user.set_password(self.validated_data['new_password'])
+        user.save(update_fields=['password'])
+        revoke_user_tokens(user)
+        return user
 
 
 # ==================== ПРОФИЛЬ ====================
@@ -102,6 +235,22 @@ class ProfileSerializer(serializers.ModelSerializer):
         fields = ['id', 'username', 'email', 'first_name', 'last_name',
                   'phone_number', 'age', 'avatar', 'status', 'data_registered']
         read_only_fields = ['id', 'data_registered', 'status']
+
+    def validate_email(self, value):
+        return validate_unique_email(value, self.instance)
+
+    def update(self, instance, validated_data):
+        try:
+            with transaction.atomic():
+                return super().update(instance, validated_data)
+        except IntegrityError:
+            if 'email' in validated_data:
+                raise serializers.ValidationError(
+                    {'email': 'Пользователь с таким email уже существует.'}
+                )
+            raise serializers.ValidationError(
+                {'username': 'Пользователь с таким username уже существует.'}
+            )
 
 
 class ProfileSimpleSerializer(serializers.ModelSerializer):
@@ -179,6 +328,25 @@ class RatingSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {'parent': 'Комментарий относится к другому фильму.'}
                 )
+            if self.instance is not None and parent.pk == self.instance.pk:
+                raise serializers.ValidationError(
+                    {'parent': 'Комментарий не может быть ответом на самого себя.'}
+                )
+            ancestors = parent.get_ancestors()
+            if ancestors is None or (
+                self.instance is not None
+                and any(a.pk == self.instance.pk for a in ancestors)
+            ):
+                raise serializers.ValidationError(
+                    {'parent': 'Нельзя ответить на собственный комментарий.'}
+                )
+            parent_changed = (
+                self.instance is None or self.instance.parent_id != parent.pk
+            )
+            if parent_changed and len(ancestors) + 1 > MAX_RATING_DEPTH:
+                raise serializers.ValidationError(
+                    {'parent': f'Максимальная глубина вложенности — {MAX_RATING_DEPTH}.'}
+                )
             return attrs
 
         # Одна корневая оценка на пользователя и фильм.
@@ -192,6 +360,32 @@ class RatingSerializer(serializers.ModelSerializer):
                 {'movie': 'Вы уже оценили этот фильм.'}
             )
         return attrs
+
+    def create(self, validated_data):
+        try:
+            with transaction.atomic():
+                return super().create(validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {'movie': 'Вы уже оценили этот фильм.'}
+            )
+
+    def update(self, instance, validated_data):
+        try:
+            with transaction.atomic():
+                return super().update(instance, validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {'movie': 'Вы уже оценили этот фильм.'}
+            )
+
+
+class PaginatedRatingSerializer(serializers.Serializer):
+    """Пагинированный список отзывов (вложен в детали фильма)"""
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = RatingSerializer(many=True)
 
 
 # ==================== ФИЛЬМЫ ====================
@@ -237,6 +431,14 @@ class MovieListSerializer(serializers.ModelSerializer):
         fields = ['id', 'movie_image', 'movie_name', 'year', 'country', 'genre', 'status_movie']
 
 
+class PaginatedMovieListSerializer(serializers.Serializer):
+    """Пагинированный список фильмов (вложен в детали страны)"""
+    count = serializers.IntegerField()
+    next = serializers.URLField(allow_null=True)
+    previous = serializers.URLField(allow_null=True)
+    results = MovieListSerializer(many=True)
+
+
 class MovieDetailSerializer(serializers.ModelSerializer):
     """Детальная информация о фильме со всеми связями"""
     year = serializers.DateField(format='%d-%m-%Y')
@@ -246,7 +448,7 @@ class MovieDetailSerializer(serializers.ModelSerializer):
     actor = ActorSerializer(many=True, read_only=True)
     languages = MovieLanguageSerializer(many=True, read_only=True)
     moments = MomentsSerializer(many=True, read_only=True)
-    ratings = RatingSerializer(many=True, read_only=True)
+    ratings = serializers.SerializerMethodField()
     avg_rating = serializers.SerializerMethodField()
     count_people = serializers.SerializerMethodField()
 
@@ -255,6 +457,17 @@ class MovieDetailSerializer(serializers.ModelSerializer):
         fields = ['id', 'movie_image', 'movie_name', 'year', 'country', 'director', 'genre',
                   'types', 'movie_trailer', 'movie_time', 'actor', 'descriptions', 'status_movie',
                   'languages', 'moments', 'ratings', 'avg_rating', 'count_people']
+
+    @extend_schema_field(PaginatedRatingSerializer)
+    def get_ratings(self, obj):
+        request = self.context['request']
+        ratings = obj.ratings.select_related('user')
+        paginator = MoviePagination()
+        page = paginator.paginate_queryset(
+            ratings, request, view=self.context.get('view')
+        )
+        serializer = RatingSerializer(page, many=True, context=self.context)
+        return paginator.get_paginated_response(serializer.data).data
 
     def get_avg_rating(self, obj) -> float:
         return obj.get_avg_rating()
@@ -273,14 +486,19 @@ class CountryDetailSerializer(serializers.ModelSerializer):
         model = Country
         fields = ['id', 'country_name', 'countries']
 
-    @extend_schema_field(MovieListSerializer(many=True))
+    @extend_schema_field(PaginatedMovieListSerializer)
     def get_countries(self, obj):
-        request = self.context.get('request')
-        user = getattr(request, 'user', None)
-        movies = list(obj.countries.all())
-        if not has_pro_access(user):
-            movies = [movie for movie in movies if movie.status_movie == 'simple']
-        return MovieListSerializer(movies, many=True, context=self.context).data
+        request = self.context['request']
+        movies = obj.countries.all()
+        if not has_pro_access(getattr(request, 'user', None)):
+            movies = movies.filter(status_movie='simple')
+        movies = movies.prefetch_related('country', 'genre')
+        paginator = MoviePagination()
+        page = paginator.paginate_queryset(
+            movies, request, view=self.context.get('view')
+        )
+        serializer = MovieListSerializer(page, many=True, context=self.context)
+        return paginator.get_paginated_response(serializer.data).data
 
 
 # ==================== ИЗБРАННОЕ ====================
@@ -321,6 +539,24 @@ class FavoriteMovieSerializer(serializers.ModelSerializer):
                 {'movie': 'Этот фильм уже в избранном.'}
             )
         return attrs
+
+    def create(self, validated_data):
+        try:
+            with transaction.atomic():
+                return super().create(validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {'movie': 'Этот фильм уже в избранном.'}
+            )
+
+    def update(self, instance, validated_data):
+        try:
+            with transaction.atomic():
+                return super().update(instance, validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {'movie': 'Этот фильм уже в избранном.'}
+            )
 
 
 # ==================== ИСТОРИЯ ====================

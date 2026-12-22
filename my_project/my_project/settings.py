@@ -132,6 +132,30 @@ else:
     }
 
 
+# Cache: Redis обязателен в production, чтобы rate-limit был общим для воркеров.
+REDIS_URL = os.getenv('REDIS_URL', '').strip()
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+        }
+    }
+elif DEBUG:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+            'LOCATION': 'movie-local-cache',
+        }
+    }
+else:
+    raise ImproperlyConfigured(
+        'REDIS_URL не задан. При DEBUG=False требуется Redis '
+        '(например, REDIS_URL=redis://127.0.0.1:6379/1), иначе rate-limit '
+        'не будет общим между воркерами.'
+    )
+
+
 # Password validation
 
 AUTH_PASSWORD_VALIDATORS = [
@@ -213,6 +237,11 @@ REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
     'DEFAULT_THROTTLE_RATES': {
         'auth': os.getenv('AUTH_THROTTLE_RATE', '20/min'),
+        'password': os.getenv('PASSWORD_THROTTLE_RATE', '20/min'),
+        'rating': os.getenv('RATING_THROTTLE_RATE', '30/min'),
+        'history': os.getenv('HISTORY_THROTTLE_RATE', '60/min'),
+        'favorite': os.getenv('FAVORITE_THROTTLE_RATE', '30/min'),
+        'upload': os.getenv('UPLOAD_THROTTLE_RATE', '10/min'),
     },
 }
 
@@ -231,16 +260,53 @@ AUTHENTICATION_BACKENDS = [
     'allauth.account.auth_backends.AuthenticationBackend',
 ]
 
-# Email: console в разработке, SMTP в production (через env).
-EMAIL_BACKEND = os.getenv(
-    'EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend'
-)
-EMAIL_HOST = os.getenv('EMAIL_HOST', 'localhost')
+# Email: console в разработке; в production обязательны реальный backend и параметры.
+# Иначе письма (включая reset-ссылки) уходят в лог/никуда — fail-fast на старте.
+SMTP_EMAIL_BACKEND = 'django.core.mail.backends.smtp.EmailBackend'
+DEV_EMAIL_BACKENDS = {
+    'django.core.mail.backends.console.EmailBackend',
+    'django.core.mail.backends.locmem.EmailBackend',
+    'django.core.mail.backends.filebased.EmailBackend',
+    'django.core.mail.backends.dummy.EmailBackend',
+}
+EMAIL_BACKEND_ENV = os.getenv('EMAIL_BACKEND', '').strip()
+if DEBUG:
+    EMAIL_BACKEND = EMAIL_BACKEND_ENV or 'django.core.mail.backends.console.EmailBackend'
+else:
+    if not EMAIL_BACKEND_ENV:
+        raise ImproperlyConfigured(
+            'EMAIL_BACKEND не задан. При DEBUG=False требуется реальный backend '
+            f'отправки писем (например, EMAIL_BACKEND={SMTP_EMAIL_BACKEND}), '
+            'иначе письма сброса пароля не будут доставлены.'
+        )
+    if EMAIL_BACKEND_ENV in DEV_EMAIL_BACKENDS:
+        raise ImproperlyConfigured(
+            f'EMAIL_BACKEND={EMAIL_BACKEND_ENV} недопустим при DEBUG=False: '
+            f'письма не будут доставлены. Укажите {SMTP_EMAIL_BACKEND} '
+            'или другой реальный backend.'
+        )
+    EMAIL_BACKEND = EMAIL_BACKEND_ENV
+
+RAW_EMAIL_HOST = os.getenv('EMAIL_HOST', '').strip()
+RAW_DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', '').strip()
+if not DEBUG:
+    if EMAIL_BACKEND == SMTP_EMAIL_BACKEND and not RAW_EMAIL_HOST:
+        raise ImproperlyConfigured(
+            'EMAIL_HOST не задан. При DEBUG=False с SMTP backend требуется '
+            'адрес SMTP-сервера (например, EMAIL_HOST=smtp.example.com).'
+        )
+    if not RAW_DEFAULT_FROM_EMAIL:
+        raise ImproperlyConfigured(
+            'DEFAULT_FROM_EMAIL не задан. При DEBUG=False требуется реальный '
+            'адрес отправителя (например, DEFAULT_FROM_EMAIL=noreply@example.com).'
+        )
+
+EMAIL_HOST = RAW_EMAIL_HOST or 'localhost'
 EMAIL_PORT = int(os.getenv('EMAIL_PORT', '25'))
 EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = env_bool('EMAIL_USE_TLS', False)
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@movie.local')
+DEFAULT_FROM_EMAIL = RAW_DEFAULT_FROM_EMAIL or 'noreply@movie.local'
 
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(minutes=5),
@@ -271,4 +337,18 @@ if env_bool('USE_X_FORWARDED_PROTO', not DEBUG):
 # Ограничение размера тела запроса (защита от простого DoS).
 DATA_UPLOAD_MAX_MEMORY_SIZE = int(
     os.getenv('DATA_UPLOAD_MAX_MEMORY_SIZE', str(10 * 1024 * 1024))
+)
+
+# Лимиты загрузок: файлы больше FILE_UPLOAD_MAX_MEMORY_SIZE буферизуются на диск,
+# жёсткие ограничения размера/формата/разрешения задают валидаторы в movie/validators.py.
+FILE_UPLOAD_MAX_MEMORY_SIZE = int(
+    os.getenv('FILE_UPLOAD_MAX_MEMORY_SIZE', str(2621440))
+)
+MAX_IMAGE_UPLOAD_SIZE = int(
+    os.getenv('MAX_IMAGE_UPLOAD_SIZE', str(5 * 1024 * 1024))
+)
+MAX_IMAGE_WIDTH = int(os.getenv('MAX_IMAGE_WIDTH', '4096'))
+MAX_IMAGE_HEIGHT = int(os.getenv('MAX_IMAGE_HEIGHT', '4096'))
+MAX_VIDEO_UPLOAD_SIZE = int(
+    os.getenv('MAX_VIDEO_UPLOAD_SIZE', str(200 * 1024 * 1024))
 )

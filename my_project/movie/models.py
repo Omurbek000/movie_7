@@ -1,8 +1,12 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.db.models import Avg, Q
+from django.db.models.functions import Lower
 from phonenumber_field.modelfields import PhoneNumberField
-from django.core.validators import MinValueValidator, MaxValueValidator
+from django.core.validators import (FileExtensionValidator, MinValueValidator,
+                                    MaxValueValidator)
+from .validators import (ALLOWED_VIDEO_EXTENSIONS, validate_image_upload,
+                         validate_video_upload)
 
 # Статусы пользователей и контента
 STATUS_CHOICES = (
@@ -16,9 +20,21 @@ class Profile(AbstractUser):
     phone_number = PhoneNumberField(null=True, blank=True)
     age = models.PositiveSmallIntegerField(validators=[MinValueValidator(12), MaxValueValidator(75)],
                                            null=True, blank=True)
-    avatar = models.ImageField(upload_to='user_avatar/', null=True, blank=True)
+    avatar = models.ImageField(
+        upload_to='user_avatar/', null=True, blank=True,
+        validators=[validate_image_upload],
+    )
     status = models.CharField(choices=STATUS_CHOICES, default='simple')
     data_registered = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower('email'),
+                condition=~Q(email=''),
+                name='unique_profile_email_case_insensitive',
+            ),
+        ]
 
     def __str__(self):
         full_name = f'{self.first_name} {self.last_name}'.strip()
@@ -41,7 +57,10 @@ class Director(models.Model):
     director_name = models.CharField(max_length=64)
     director_bio = models.TextField()
     director_age = models.PositiveSmallIntegerField(validators=[MinValueValidator(16), MaxValueValidator(95)])
-    director_image = models.ImageField(upload_to='director_image/', null=True, blank=True)
+    director_image = models.ImageField(
+        upload_to='director_image/', null=True, blank=True,
+        validators=[validate_image_upload],
+    )
 
     class Meta:
         ordering = ['id']
@@ -55,7 +74,10 @@ class Actor(models.Model):
     actor_name = models.CharField(max_length=64)
     actor_bio = models.TextField()
     actor_age = models.PositiveSmallIntegerField(validators=[MinValueValidator(0), MaxValueValidator(100)])
-    actor_image = models.ImageField(upload_to='actor_image/', null=True, blank=True)
+    actor_image = models.ImageField(
+        upload_to='actor_image/', null=True, blank=True,
+        validators=[validate_image_upload],
+    )
 
     class Meta:
         ordering = ['id']
@@ -95,7 +117,9 @@ class Movie(models.Model):
     movie_time = models.PositiveSmallIntegerField()  # длительность в минутах
     descriptions = models.TextField()
     movie_trailer = models.URLField()
-    movie_image = models.ImageField(upload_to='movie_image/')
+    movie_image = models.ImageField(
+        upload_to='movie_image/', validators=[validate_image_upload],
+    )
     status_movie = models.CharField(choices=STATUS_CHOICES, default='simple')
 
     class Meta:
@@ -106,18 +130,32 @@ class Movie(models.Model):
 
     def get_avg_rating(self):
         """Средний рейтинг фильма (учитываются только корневые оценки)"""
+        if hasattr(self, 'annotated_avg_rating'):
+            avg = self.annotated_avg_rating
+            return round(avg, 2) if avg is not None else 0
         result = self.ratings.filter(parent__isnull=True).aggregate(avg=Avg('stars'))
         return round(result['avg'], 2) if result['avg'] is not None else 0
 
     def get_count_people(self):
         """Количество оценок (без учёта ответов/комментариев)"""
+        if hasattr(self, 'annotated_count_people'):
+            return self.annotated_count_people
         return self.ratings.filter(parent__isnull=True).count()
 
 
 class MovieLanguage(models.Model):
     """Язык и видеофайл фильма"""
     language = models.CharField(max_length=32)
-    video = models.FileField(upload_to='movie_videos/', null=True, blank=True)
+    video = models.FileField(
+        upload_to='movie_videos/', null=True, blank=True,
+        validators=[
+            FileExtensionValidator(
+                allowed_extensions=ALLOWED_VIDEO_EXTENSIONS,
+                message='Недопустимый формат видео. Разрешены MP4, WebM и MOV.',
+            ),
+            validate_video_upload,
+        ],
+    )
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name='languages')
 
     class Meta:
@@ -130,13 +168,19 @@ class MovieLanguage(models.Model):
 class Moments(models.Model):
     """Кадры/скриншоты из фильма"""
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name='moments')
-    movie_moment = models.ImageField(upload_to='movie_moment/', null=True, blank=True)
+    movie_moment = models.ImageField(
+        upload_to='movie_moment/', null=True, blank=True,
+        validators=[validate_image_upload],
+    )
 
     class Meta:
         ordering = ['id']
 
     def __str__(self):
         return f'{self.movie.movie_name}'
+
+
+MAX_RATING_DEPTH = 3
 
 
 class Rating(models.Model):
@@ -157,6 +201,26 @@ class Rating(models.Model):
                 name='unique_root_rating_per_user_movie',
             ),
         ]
+
+    def get_ancestors(self):
+        """Родительские оценки от parent до корня. None — если в цепочке цикл."""
+        ancestors = []
+        seen = {self.pk} if self.pk is not None else set()
+        current = self.parent
+        while current is not None:
+            if current.pk in seen:
+                return None
+            seen.add(current.pk)
+            ancestors.append(current)
+            current = current.parent
+        return ancestors
+
+    def get_depth(self):
+        """Глубина вложенности: 0 — корневая оценка, 1 — ответ и т.д."""
+        ancestors = self.get_ancestors()
+        if ancestors is None:
+            return None
+        return len(ancestors)
 
     def __str__(self):
         return f'{self.user} - {self.movie.movie_name}'

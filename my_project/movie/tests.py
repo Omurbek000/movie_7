@@ -1,21 +1,43 @@
+import io
 import os
+import re
 import shutil
+import subprocess
+import sys
 import tempfile
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from django.test import TestCase, override_settings
+from PIL import Image
+from django.conf import settings as django_settings
+from django.core import mail
+from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, transaction
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
+from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
-from rest_framework.test import APIClient, APITestCase
+from rest_framework.test import APIClient, APITestCase as DRFAPITestCase
 from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
 from datetime import date
 
+from .admin import MovieAdmin
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
                      MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
+from .throttles import WriteScopedRateThrottle
 
 Profile = get_user_model()
 
 ROOT_URLCONF = 'movie.tests_i18n_urls'
+
+
+class APITestCase(DRFAPITestCase):
+    """APITestCase с чистым кэшем: throttle-лимиты не переносятся между тестами."""
+
+    def _pre_setup(self):
+        cache.clear()
+        super()._pre_setup()
 
 
 # ==================== ТЕСТЫ МОДЕЛЕЙ ====================
@@ -169,6 +191,44 @@ class RegisterTest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(Profile.objects.get(username='proviaapi').status, 'simple')
 
+    def test_register_duplicate_email(self):
+        Profile.objects.create_user(
+            username='existing', email='new@test.com', password='pass123'
+        )
+        response = self.client.post('/en/register/', self.data)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', response.data)
+
+    def test_register_duplicate_email_case_insensitive(self):
+        Profile.objects.create_user(
+            username='existing', email='new@test.com', password='pass123'
+        )
+        data = {**self.data, 'email': 'NEW@TEST.COM'}
+        response = self.client.post('/en/register/', data)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', response.data)
+
+    def test_register_multiple_users_without_email(self):
+        first = {**self.data, 'username': 'noemail1', 'email': ''}
+        second = {**self.data, 'username': 'noemail2', 'email': ''}
+        self.assertEqual(
+            self.client.post('/en/register/', first).status_code,
+            status.HTTP_201_CREATED,
+        )
+        self.assertEqual(
+            self.client.post('/en/register/', second).status_code,
+            status.HTTP_201_CREATED,
+        )
+
+    def test_db_constraint_blocks_duplicate_email(self):
+        Profile.objects.create_user(
+            username='existing', email='new@test.com', password='pass123'
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Profile.objects.create_user(
+                username='duplicate', email='NEW@test.com', password='pass123'
+            )
+
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class LoginTest(APITestCase):
@@ -219,6 +279,22 @@ class LogoutTest(APITestCase):
     def test_logout_invalid_token(self):
         response = self.client.post('/en/logout/', {'refresh': 'invalid_token'})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_logout_cannot_blacklist_other_users_token(self):
+        other = Profile.objects.create_user(
+            username='otherlogout', password='otherpass123'
+        )
+        other_refresh = RefreshToken.for_user(other)
+        response = self.client.post('/en/logout/', {
+            'refresh': str(other_refresh)
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+        self.client.credentials()
+        refresh_response = self.client.post('/en/token/refresh/', {
+            'refresh': str(other_refresh)
+        })
+        self.assertEqual(refresh_response.status_code, status.HTTP_200_OK)
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
@@ -296,6 +372,142 @@ class CountryAPITest(APITestCase):
         response = self.client.get(f'/en/country/{self.country.id}/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn('countries', response.data)
+        self.assertEqual(response.data['countries']['count'], 1)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class NestedPaginationQueryTest(APITestCase):
+    """P1-10: пагинация вложенных списков и отсутствие N+1"""
+
+    def setUp(self):
+        self.country = Country.objects.create(country_name='Германия')
+        self.genre = Genre.objects.create(genre_name='Драма')
+        self.movies = []
+        for index in range(15):
+            movie = Movie.objects.create(
+                movie_name=f'Фильм {index}', year=date(2020, 1, 1),
+                movie_time=100, descriptions='Описание',
+                movie_trailer='https://youtube.com/watch?v=1',
+                movie_image=f'movie_{index}.jpg', status_movie='simple'
+            )
+            movie.country.add(self.country)
+            movie.genre.add(self.genre)
+            self.movies.append(movie)
+        self.movie = self.movies[0]
+        for index in range(15):
+            user = Profile.objects.create_user(
+                username=f'nested_user_{index}', password='nestedpass123'
+            )
+            Rating.objects.create(
+                user=user, movie=self.movie, stars=(index % 10) + 1,
+                text=f'Отзыв {index}'
+            )
+
+    def test_country_detail_paginates_movies(self):
+        response = self.client.get(
+            f'/en/country/{self.country.id}/?page=1&page_size=5'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['country_name'], 'Германия')
+        page = response.data['countries']
+        self.assertEqual(page['count'], 15)
+        self.assertEqual(len(page['results']), 5)
+        self.assertIsNone(page['previous'])
+        self.assertIsNotNone(page['next'])
+        self.assertIn('page=2', page['next'])
+        self.assertIn('page_size=5', page['next'])
+        self.assertEqual(
+            [item['id'] for item in page['results']],
+            [movie.id for movie in self.movies[:5]]
+        )
+
+        response = self.client.get(
+            f'/en/country/{self.country.id}/?page=3&page_size=5'
+        )
+        page = response.data['countries']
+        self.assertEqual(len(page['results']), 5)
+        self.assertIsNone(page['next'])
+        self.assertIsNotNone(page['previous'])
+        self.assertEqual(
+            [item['id'] for item in page['results']],
+            [movie.id for movie in self.movies[10:]]
+        )
+
+    def test_country_detail_query_count_is_constant(self):
+        with self.assertNumQueries(5):
+            response = self.client.get(
+                f'/en/country/{self.country.id}/?page=2&page_size=5'
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data['countries']['results']), 5)
+
+    def test_movie_detail_paginates_ratings(self):
+        response = self.client.get(
+            f'/en/movie/{self.movie.id}/?page=1&page_size=5'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        page = response.data['ratings']
+        self.assertEqual(page['count'], 15)
+        self.assertEqual(len(page['results']), 5)
+        self.assertIsNone(page['previous'])
+        self.assertIsNotNone(page['next'])
+        self.assertIn('page=2', page['next'])
+        self.assertIn('page_size=5', page['next'])
+        self.assertEqual(float(response.data['avg_rating']), 4.67)
+        self.assertEqual(response.data['count_people'], 15)
+
+        response = self.client.get(
+            f'/en/movie/{self.movie.id}/?page=3&page_size=5'
+        )
+        page = response.data['ratings']
+        self.assertEqual(len(page['results']), 5)
+        self.assertIsNone(page['next'])
+        self.assertIsNotNone(page['previous'])
+
+    def test_movie_detail_query_count_is_constant(self):
+        with self.assertNumQueries(9):
+            response = self.client.get(
+                f'/en/movie/{self.movie.id}/?page=2&page_size=5'
+            )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data['ratings']['results']), 5)
+
+    def test_movie_admin_queryset_annotates_ratings(self):
+        admin_user = Profile.objects.create_superuser(
+            username='nested_admin', email='nested_admin@example.com',
+            password='adminpass123'
+        )
+        reply_user = Profile.objects.create_user(
+            username='nested_reply', password='nestedpass123'
+        )
+        Rating.objects.create(
+            user=reply_user, movie=self.movie,
+            parent=self.movie.ratings.first(), stars=10, text='Ответ'
+        )
+        unrated_movie = Movie.objects.create(
+            movie_name='Без оценок', year=date(2021, 1, 1),
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=2',
+            movie_image='unrated.jpg'
+        )
+        model_admin = MovieAdmin(Movie, AdminSite())
+        request = RequestFactory().get('/admin/movie/movie/')
+        request.user = admin_user
+
+        with self.assertNumQueries(1):
+            movies = list(model_admin.get_queryset(request).order_by('id'))
+        with self.assertNumQueries(0):
+            stats = [
+                (model_admin.get_avg_rating(movie),
+                 model_admin.get_count_people(movie))
+                for movie in movies
+            ]
+        by_id = {
+            movie.id: (float(avg), count)
+            for movie, (avg, count) in zip(movies, stats)
+        }
+        self.assertEqual(by_id[self.movie.id], (4.67, 15))
+        self.assertEqual(by_id[unrated_movie.id], (0, 0))
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
@@ -382,6 +594,58 @@ class RatingAPITest(APITestCase):
         })
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_cannot_set_self_as_parent(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        rating = Rating.objects.create(
+            user=self.user, movie=self.movie, stars=8, text='Оценка'
+        )
+        response = self.client.patch(f'/en/rating/{rating.id}/', {
+            'parent': rating.id
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        rating.refresh_from_db()
+        self.assertIsNone(rating.parent)
+
+    def test_cannot_create_cycle_with_descendant(self):
+        root = Rating.objects.create(
+            user=self.user, movie=self.movie, stars=8, text='Корень'
+        )
+        child = Rating.objects.create(
+            user=self.user, movie=self.movie, parent=root, stars=7, text='Ответ'
+        )
+        grandchild = Rating.objects.create(
+            user=self.user, movie=self.movie, parent=child, stars=6, text='Ответ 2'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        response = self.client.patch(f'/en/rating/{root.id}/', {
+            'parent': grandchild.id
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        root.refresh_from_db()
+        self.assertIsNone(root.parent)
+
+    def test_max_nesting_depth_enforced(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        root = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'stars': 9, 'text': 'Уровень 0'
+        })
+        self.assertEqual(root.status_code, status.HTTP_201_CREATED)
+        parent_id = Rating.objects.get().id
+        for level in range(1, 4):
+            reply = self.client.post('/en/rating/', {
+                'movie': self.movie.id, 'parent': parent_id,
+                'stars': 5, 'text': f'Уровень {level}'
+            })
+            self.assertEqual(reply.status_code, status.HTTP_201_CREATED)
+            parent_id = reply.data['id']
+
+        too_deep = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'parent': parent_id,
+            'stars': 5, 'text': 'Слишком глубоко'
+        })
+        self.assertEqual(too_deep.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(Rating.objects.count(), 4)
+
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class FavoriteAPITest(APITestCase):
@@ -434,6 +698,422 @@ class FavoriteAPITest(APITestCase):
         response = self.client.post('/en/favorite_movie/', {'movie': self.movie.id})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(FavoriteMovie.objects.count(), 1)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class UniquenessRaceTest(APITestCase):
+    """Гонки на уникальности: IntegrityError из БД превращается в 400/200, а не 500."""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='raceuser', email='race@test.com', password='racepass123'
+        )
+        self.movie = Movie.objects.create(
+            movie_name='Фильм для гонок', year=date(2023, 1, 1),
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='race.jpg'
+        )
+        self.refresh = RefreshToken.for_user(self.user)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}'
+        )
+
+    def test_rating_create_race_returns_400_and_keeps_transaction_usable(self):
+        payload = {'movie': self.movie.id, 'stars': 9, 'text': 'Шедевр!'}
+        with patch(
+            'movie.serializers.Rating.objects.create',
+            side_effect=IntegrityError('duplicate root rating'),
+        ):
+            response = self.client.post('/en/rating/', payload)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('movie', response.data)
+        self.assertEqual(Rating.objects.count(), 0)
+
+        retry = self.client.post('/en/rating/', payload)
+        self.assertEqual(retry.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Rating.objects.count(), 1)
+
+    def test_rating_update_race_returns_400(self):
+        root = Rating.objects.create(
+            user=self.user, movie=self.movie, stars=9, text='Корень'
+        )
+        reply = Rating.objects.create(
+            user=self.user, movie=self.movie, parent=root, stars=7, text='Ответ'
+        )
+        with patch(
+            'movie.models.Rating.save',
+            side_effect=IntegrityError('duplicate root rating'),
+        ):
+            response = self.client.patch(
+                f'/en/rating/{reply.id}/', {'parent': None}, format='json'
+            )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('movie', response.data)
+        reply.refresh_from_db()
+        self.assertEqual(reply.parent_id, root.id)
+
+    def test_favorite_get_or_create_race_returns_existing(self):
+        favorite = Favorite.objects.create(user=self.user)
+        with patch(
+            'movie.views.Favorite.objects.get_or_create',
+            side_effect=IntegrityError('duplicate favorite'),
+        ):
+            response = self.client.post('/en/favorite/', {})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['id'], favorite.id)
+        self.assertEqual(Favorite.objects.filter(user=self.user).count(), 1)
+
+    def test_favorite_movie_create_race_returns_400(self):
+        payload = {'movie': self.movie.id}
+        with patch(
+            'movie.serializers.FavoriteMovie.objects.create',
+            side_effect=IntegrityError('duplicate favorite movie'),
+        ):
+            response = self.client.post('/en/favorite_movie/', payload)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('movie', response.data)
+        self.assertEqual(FavoriteMovie.objects.count(), 0)
+
+        retry = self.client.post('/en/favorite_movie/', payload)
+        self.assertEqual(retry.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(FavoriteMovie.objects.count(), 1)
+
+    def test_favorite_movie_update_race_returns_400(self):
+        other_movie = Movie.objects.create(
+            movie_name='Другой фильм', year=date(2023, 1, 1),
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=2',
+            movie_image='race2.jpg'
+        )
+        favorite = Favorite.objects.create(user=self.user)
+        favorite_movie = FavoriteMovie.objects.create(
+            favorite=favorite, movie=self.movie
+        )
+        with patch(
+            'movie.models.FavoriteMovie.save',
+            side_effect=IntegrityError('duplicate favorite movie'),
+        ):
+            response = self.client.patch(
+                f'/en/favorite_movie/{favorite_movie.id}/',
+                {'movie': other_movie.id},
+            )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('movie', response.data)
+        favorite_movie.refresh_from_db()
+        self.assertEqual(favorite_movie.movie_id, self.movie.id)
+
+    def test_register_race_returns_400(self):
+        payload = {
+            'username': 'raceuser2',
+            'email': 'race2@test.com',
+            'password': 'strongpass123',
+        }
+        with patch(
+            'movie.serializers.Profile.objects.create_user',
+            side_effect=IntegrityError('duplicate username or email'),
+        ):
+            response = self.client.post('/en/register/', payload)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Profile.objects.filter(username='raceuser2').exists())
+
+        retry = self.client.post('/en/register/', payload)
+        self.assertEqual(retry.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(Profile.objects.filter(username='raceuser2').exists())
+
+    def test_profile_email_update_race_returns_400(self):
+        with patch(
+            'movie.models.Profile.save',
+            side_effect=IntegrityError('duplicate email'),
+        ):
+            response = self.client.patch(
+                f'/en/user/{self.user.id}/', {'email': 'newrace@test.com'}
+            )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', response.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'race@test.com')
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class WriteThrottleTest(APITestCase):
+    """Rate-limit write-endpoint'ов: rating, history, favorite, upload."""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='throttleuser', email='throttle@test.com',
+            password='throttlepass123'
+        )
+        self.movie = Movie.objects.create(
+            movie_name='Фильм для лимитов', year=date(2023, 1, 1),
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='throttle.jpg'
+        )
+        self.refresh = RefreshToken.for_user(self.user)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}'
+        )
+
+    def test_rating_write_throttled_read_not_throttled(self):
+        with patch.object(WriteScopedRateThrottle, 'THROTTLE_RATES',
+                          {'rating': '2/min'}):
+            root = self.client.post('/en/rating/', {
+                'movie': self.movie.id, 'stars': 9, 'text': 'Корень'
+            })
+            reply = self.client.post('/en/rating/', {
+                'movie': self.movie.id, 'parent': root.data['id'],
+                'stars': 8, 'text': 'Ответ'
+            })
+            blocked = self.client.post('/en/rating/', {
+                'movie': self.movie.id, 'parent': root.data['id'],
+                'stars': 7, 'text': 'Лишний'
+            })
+            read = self.client.get('/en/rating/')
+        self.assertEqual(root.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(reply.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(read.status_code, status.HTTP_200_OK)
+        self.assertEqual(Rating.objects.count(), 2)
+
+    def test_history_write_throttled(self):
+        with patch.object(WriteScopedRateThrottle, 'THROTTLE_RATES',
+                          {'history': '1/min'}):
+            first = self.client.post('/en/history/', {'movie': self.movie.id})
+            blocked = self.client.post('/en/history/', {'movie': self.movie.id})
+            read = self.client.get('/en/history/')
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(read.status_code, status.HTTP_200_OK)
+        self.assertEqual(History.objects.count(), 1)
+
+    def test_favorite_scope_shared_by_favorite_and_favorite_movie(self):
+        with patch.object(WriteScopedRateThrottle, 'THROTTLE_RATES',
+                          {'favorite': '2/min'}):
+            created = self.client.post('/en/favorite/', {})
+            added = self.client.post('/en/favorite_movie/', {
+                'movie': self.movie.id
+            })
+            blocked = self.client.post('/en/favorite/', {})
+            favorite_read = self.client.get('/en/favorite/')
+            movies_read = self.client.get('/en/favorite_movie/')
+        self.assertEqual(created.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(added.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(favorite_read.status_code, status.HTTP_200_OK)
+        self.assertEqual(movies_read.status_code, status.HTTP_200_OK)
+        self.assertEqual(FavoriteMovie.objects.count(), 1)
+
+    def test_profile_write_throttled_as_upload(self):
+        with patch.object(WriteScopedRateThrottle, 'THROTTLE_RATES',
+                          {'upload': '1/min'}):
+            first = self.client.patch(f'/en/user/{self.user.id}/', {
+                'first_name': 'Первый'
+            })
+            blocked = self.client.patch(f'/en/user/{self.user.id}/', {
+                'first_name': 'Второй'
+            })
+            read = self.client.get(f'/en/user/{self.user.id}/')
+        self.assertEqual(first.status_code, status.HTTP_200_OK)
+        self.assertEqual(blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(read.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.first_name, 'Первый')
+
+    def test_write_scopes_are_isolated(self):
+        with patch.object(WriteScopedRateThrottle, 'THROTTLE_RATES',
+                          {'rating': '1/min', 'history': '1/min'}):
+            rated = self.client.post('/en/rating/', {
+                'movie': self.movie.id, 'stars': 9, 'text': 'Оценка'
+            })
+            rating_blocked = self.client.post('/en/rating/', {
+                'movie': self.movie.id, 'stars': 8, 'text': 'Ещё оценка'
+            })
+            viewed = self.client.post('/en/history/', {'movie': self.movie.id})
+        self.assertEqual(rated.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            rating_blocked.status_code, status.HTTP_429_TOO_MANY_REQUESTS
+        )
+        self.assertEqual(viewed.status_code, status.HTTP_201_CREATED)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class UploadLimitsTest(APITestCase):
+    """P1-8: ограничения размера, формата и разрешения загружаемых файлов."""
+
+    def setUp(self):
+        self.media_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.media_root, ignore_errors=True)
+        self.media_override = override_settings(MEDIA_ROOT=self.media_root)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+
+        self.user = Profile.objects.create_user(
+            username='uploaduser', email='upload@test.com',
+            password='uploadpass123'
+        )
+        self.staff = Profile.objects.create_user(
+            username='uploadstaff', email='staffupload@test.com',
+            password='staffpass123', is_staff=True
+        )
+        self.movie = Movie.objects.create(
+            movie_name='Фильм для загрузок', year=date(2023, 1, 1),
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='upload.jpg'
+        )
+        self.user_refresh = RefreshToken.for_user(self.user)
+        self.staff_refresh = RefreshToken.for_user(self.staff)
+
+    def _auth(self, user):
+        refresh = self.staff_refresh if user == self.staff else self.user_refresh
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}'
+        )
+
+    def _image_file(self, name='image.png', size=(10, 10), fmt='PNG',
+                    content_type='image/png'):
+        buffer = io.BytesIO()
+        Image.new('RGB', size, 'red').save(buffer, format=fmt)
+        return SimpleUploadedFile(name, buffer.getvalue(), content_type=content_type)
+
+    def test_avatar_valid_png_uploaded(self):
+        self._auth(self.user)
+        response = self.client.patch(
+            f'/en/user/{self.user.id}/',
+            {'avatar': self._image_file()}, format='multipart'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.avatar.name.startswith('user_avatar/'))
+
+    def test_avatar_rejects_non_image(self):
+        self._auth(self.user)
+        fake = SimpleUploadedFile(
+            'fake.png', b'not-an-image', content_type='image/png'
+        )
+        response = self.client.patch(
+            f'/en/user/{self.user.id}/', {'avatar': fake}, format='multipart'
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('avatar', response.data)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.avatar)
+
+    def test_avatar_rejects_disallowed_format(self):
+        self._auth(self.user)
+        gif = self._image_file('anim.gif', fmt='GIF', content_type='image/gif')
+        response = self.client.patch(
+            f'/en/user/{self.user.id}/', {'avatar': gif}, format='multipart'
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('avatar', response.data)
+        self.assertIn('JPEG', str(response.data['avatar']))
+
+    def test_avatar_rejects_extension_mismatch(self):
+        self._auth(self.user)
+        disguised = self._image_file(name='avatar.html')
+        response = self.client.patch(
+            f'/en/user/{self.user.id}/',
+            {'avatar': disguised}, format='multipart'
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('avatar', response.data)
+        self.assertIn('extension', str(response.data['avatar']).lower())
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.avatar)
+
+    def test_avatar_rejects_oversized_file(self):
+        self._auth(self.user)
+        with override_settings(MAX_IMAGE_UPLOAD_SIZE=10):
+            response = self.client.patch(
+                f'/en/user/{self.user.id}/',
+                {'avatar': self._image_file()}, format='multipart'
+            )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('avatar', response.data)
+        self.assertIn('Размер', str(response.data['avatar']))
+
+    def test_avatar_rejects_too_large_dimensions(self):
+        self._auth(self.user)
+        with override_settings(MAX_IMAGE_WIDTH=50, MAX_IMAGE_HEIGHT=50):
+            response = self.client.patch(
+                f'/en/user/{self.user.id}/',
+                {'avatar': self._image_file(size=(51, 10))}, format='multipart'
+            )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('avatar', response.data)
+        self.assertIn('Разрешение', str(response.data['avatar']))
+
+    def test_staff_can_upload_valid_moment(self):
+        self._auth(self.staff)
+        response = self.client.post('/en/moment/', {
+            'movie': self.movie.id,
+            'movie_moment': self._image_file('moment.png'),
+        }, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(Moments.objects.count(), 1)
+
+    def test_moment_rejects_disallowed_format(self):
+        self._auth(self.staff)
+        gif = self._image_file('moment.gif', fmt='GIF', content_type='image/gif')
+        response = self.client.post('/en/moment/', {
+            'movie': self.movie.id, 'movie_moment': gif,
+        }, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('movie_moment', response.data)
+        self.assertEqual(Moments.objects.count(), 0)
+
+    def test_director_image_rejects_disallowed_format(self):
+        self._auth(self.staff)
+        gif = self._image_file('director.gif', fmt='GIF', content_type='image/gif')
+        response = self.client.post('/en/director/', {
+            'director_name': 'Режиссёр',
+            'director_bio': 'Биография',
+            'director_age': 40,
+            'director_image': gif,
+        }, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('director_image', response.data)
+        self.assertEqual(Director.objects.count(), 0)
+
+    def test_staff_can_upload_valid_video(self):
+        self._auth(self.staff)
+        video = SimpleUploadedFile(
+            'clip.mp4', b'fake-mp4-content', content_type='video/mp4'
+        )
+        response = self.client.post('/en/movie_language/', {
+            'movie': self.movie.id, 'language': 'ru', 'video': video,
+        }, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(MovieLanguage.objects.count(), 1)
+
+    def test_video_rejects_bad_extension(self):
+        self._auth(self.staff)
+        video = SimpleUploadedFile(
+            'clip.avi', b'fake-video-content', content_type='video/x-msvideo'
+        )
+        response = self.client.post('/en/movie_language/', {
+            'movie': self.movie.id, 'language': 'ru', 'video': video,
+        }, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('video', response.data)
+        self.assertIn('формат', str(response.data['video']))
+        self.assertEqual(MovieLanguage.objects.count(), 0)
+
+    def test_video_rejects_oversized_file(self):
+        self._auth(self.staff)
+        with override_settings(MAX_VIDEO_UPLOAD_SIZE=10):
+            video = SimpleUploadedFile(
+                'clip.mp4', b'0123456789abcdef', content_type='video/mp4'
+            )
+            response = self.client.post('/en/movie_language/', {
+                'movie': self.movie.id, 'language': 'ru', 'video': video,
+            }, format='multipart')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('video', response.data)
+        self.assertIn('Размер', str(response.data['video']))
+        self.assertEqual(MovieLanguage.objects.count(), 0)
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
@@ -508,6 +1188,26 @@ class ProfileAPITest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.user.refresh_from_db()
         self.assertEqual(self.user.first_name, 'Обновлённый')
+
+    def test_can_update_own_email(self):
+        response = self.client.patch(f'/en/user/{self.user.id}/', {
+            'email': 'profile@test.com'
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, 'profile@test.com')
+
+    def test_cannot_update_email_to_existing(self):
+        Profile.objects.create_user(
+            username='otheruser', email='busy@test.com', password='pass123'
+        )
+        response = self.client.patch(f'/en/user/{self.user.id}/', {
+            'email': 'BUSY@test.com'
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('email', response.data)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, '')
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
@@ -754,7 +1454,7 @@ class ProContentLeakTest(APITestCase):
     def test_country_detail_hides_pro(self):
         response = self.client.get(f'/en/country/{self.country.id}/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        names = [movie['movie_name'] for movie in response.data['countries']]
+        names = [movie['movie_name'] for movie in response.data['countries']['results']]
         self.assertIn('Доступный фильм', names)
         self.assertNotIn('Закрытый фильм', names)
 
@@ -762,7 +1462,7 @@ class ProContentLeakTest(APITestCase):
             HTTP_AUTHORIZATION=f'Bearer {self.simple_refresh.access_token}'
         )
         response = self.client.get(f'/en/country/{self.country.id}/')
-        names = [movie['movie_name'] for movie in response.data['countries']]
+        names = [movie['movie_name'] for movie in response.data['countries']['results']]
         self.assertIn('Доступный фильм', names)
         self.assertNotIn('Закрытый фильм', names)
 
@@ -770,7 +1470,7 @@ class ProContentLeakTest(APITestCase):
             HTTP_AUTHORIZATION=f'Bearer {self.pro_refresh.access_token}'
         )
         response = self.client.get(f'/en/country/{self.country.id}/')
-        names = [movie['movie_name'] for movie in response.data['countries']]
+        names = [movie['movie_name'] for movie in response.data['countries']['results']]
         self.assertIn('Доступный фильм', names)
         self.assertIn('Закрытый фильм', names)
 
@@ -959,7 +1659,7 @@ class ProContentLeakTest(APITestCase):
         self.assertIn(self.pro_moment.id, ids)
 
         response = self.client.get(f'/en/country/{self.country.id}/')
-        names = [movie['movie_name'] for movie in response.data['countries']]
+        names = [movie['movie_name'] for movie in response.data['countries']['results']]
         self.assertIn('Закрытый фильм', names)
 
 
@@ -1150,6 +1850,316 @@ class TokenRefreshTest(APITestCase):
             'refresh': str(self.refresh)
         })
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class SocialTokenTest(APITestCase):
+    """P1-2: обмен Django-сессии после OAuth (allauth) на JWT"""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='socialuser', password='socialpass123',
+            email='social@test.com'
+        )
+
+    def test_social_token_requires_authentication(self):
+        response = self.client.post('/en/token/social/')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_social_token_returns_jwt_for_session_user(self):
+        self.client.force_login(self.user)
+        response = self.client.post('/en/token/social/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['user']['username'], 'socialuser')
+        self.assertEqual(response.data['user']['email'], 'social@test.com')
+        self.assertIn('access', response.data)
+        self.assertIn('refresh', response.data)
+
+    def test_social_token_access_and_refresh_work(self):
+        self.client.force_login(self.user)
+        response = self.client.post('/en/token/social/')
+        access = response.data['access']
+        refresh = response.data['refresh']
+
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
+        profile = self.client.get(f'/en/user/{self.user.id}/')
+        self.assertEqual(profile.status_code, status.HTTP_200_OK)
+
+        self.client.credentials()
+        refreshed = self.client.post('/en/token/refresh/', {'refresh': refresh})
+        self.assertEqual(refreshed.status_code, status.HTTP_200_OK)
+        self.assertIn('access', refreshed.data)
+
+    def test_social_token_enforces_csrf_for_session(self):
+        client = APIClient(enforce_csrf_checks=True)
+        client.force_login(self.user)
+        response = client.post('/en/token/social/')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class PasswordChangeTest(APITestCase):
+    """P1-3: смена пароля через JSON API"""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='changepass', password='oldpass12345',
+            email='changepass@test.com'
+        )
+        self.refresh = RefreshToken.for_user(self.user)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}'
+        )
+
+    def test_change_requires_authentication(self):
+        self.client.credentials()
+        response = self.client.post('/en/password/change/', {
+            'old_password': 'oldpass12345',
+            'new_password': 'newpass12345',
+        })
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_change_password_success_and_revokes_tokens(self):
+        response = self.client.post('/en/password/change/', {
+            'old_password': 'oldpass12345',
+            'new_password': 'newpass12345',
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password('newpass12345'))
+        self.assertFalse(self.user.check_password('oldpass12345'))
+
+        self.client.credentials()
+        refresh_response = self.client.post('/en/token/refresh/', {
+            'refresh': str(self.refresh)
+        })
+        self.assertEqual(refresh_response.status_code,
+                         status.HTTP_401_UNAUTHORIZED)
+
+    def test_change_with_wrong_old_password_rejected(self):
+        response = self.client.post('/en/password/change/', {
+            'old_password': 'wrongpass123',
+            'new_password': 'newpass12345',
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password('oldpass12345'))
+
+    def test_change_with_weak_new_password_rejected(self):
+        response = self.client.post('/en/password/change/', {
+            'old_password': 'oldpass12345',
+            'new_password': '123',
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password('oldpass12345'))
+
+    def test_change_with_same_password_rejected(self):
+        response = self.client.post('/en/password/change/', {
+            'old_password': 'oldpass12345',
+            'new_password': 'oldpass12345',
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+@override_settings(
+    ROOT_URLCONF=ROOT_URLCONF,
+    EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+)
+class PasswordResetTest(APITestCase):
+    """P1-3: сброс пароля через JSON API (uid + token из письма)"""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='resetpass', password='oldpass12345',
+            email='resetpass@test.com'
+        )
+
+    def _request_reset(self, email='resetpass@test.com'):
+        return self.client.post('/en/password/reset/', {'email': email})
+
+    def _extract_credentials(self):
+        self.assertEqual(len(mail.outbox), 1)
+        body = mail.outbox[0].body
+        uid = re.search(r'uid: (\S+)', body).group(1)
+        token = re.search(r'token: (\S+)', body).group(1)
+        return uid, token
+
+    def test_reset_request_sends_email(self):
+        response = self._request_reset()
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ['resetpass@test.com'])
+        self.assertIn('uid:', mail.outbox[0].body)
+        self.assertIn('token:', mail.outbox[0].body)
+
+    def test_reset_request_unknown_email_same_response(self):
+        response = self._request_reset('nobody@test.com')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_reset_flow_changes_password_and_revokes_tokens(self):
+        reset_refresh = RefreshToken.for_user(self.user)
+        self._request_reset()
+        uid, token = self._extract_credentials()
+        response = self.client.post('/en/password/reset/confirm/', {
+            'uid': uid,
+            'token': token,
+            'new_password': 'newpass12345',
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password('newpass12345'))
+
+        refresh_response = self.client.post('/en/token/refresh/', {
+            'refresh': str(reset_refresh)
+        })
+        self.assertEqual(refresh_response.status_code,
+                         status.HTTP_401_UNAUTHORIZED)
+
+        reused = self.client.post('/en/password/reset/confirm/', {
+            'uid': uid,
+            'token': token,
+            'new_password': 'anotherpass12345',
+        })
+        self.assertEqual(reused.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_reset_confirm_invalid_token_rejected(self):
+        self._request_reset()
+        uid, _ = self._extract_credentials()
+        response = self.client.post('/en/password/reset/confirm/', {
+            'uid': uid,
+            'token': 'invalid-token',
+            'new_password': 'newpass12345',
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password('oldpass12345'))
+
+    def test_reset_confirm_invalid_uid_rejected(self):
+        self._request_reset()
+        _, token = self._extract_credentials()
+        response = self.client.post('/en/password/reset/confirm/', {
+            'uid': 'invalid-uid',
+            'token': token,
+            'new_password': 'newpass12345',
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_reset_confirm_weak_password_rejected(self):
+        self._request_reset()
+        uid, token = self._extract_credentials()
+        response = self.client.post('/en/password/reset/confirm/', {
+            'uid': uid,
+            'token': token,
+            'new_password': '123',
+        })
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password('oldpass12345'))
+
+
+class SettingsFailFastTest(SimpleTestCase):
+    """P1-9: production fail-fast при не настроенной отправке email."""
+
+    SMTP = 'django.core.mail.backends.smtp.EmailBackend'
+
+    def _load_settings(self, **overrides):
+        env = os.environ.copy()
+        for key in list(env):
+            if key.startswith('EMAIL_') or key == 'DEFAULT_FROM_EMAIL':
+                env.pop(key)
+        env.update({
+            'SECRET_KEY': 'test-secret-key-for-local-run-only-0123456789abcdefghijklmnop',
+            'DEBUG': 'False',
+            'ALLOWED_HOSTS': 'example.com',
+            'REDIS_URL': 'redis://127.0.0.1:6379/1',
+            'PYTHONUTF8': '1',
+            'PYTHONIOENCODING': 'utf-8',
+        })
+        env.update(overrides)
+        for key, value in list(env.items()):
+            if value is None:
+                env.pop(key)
+        return subprocess.run(
+            [
+                sys.executable, '-c',
+                'import my_project.settings as s; '
+                'print("SETTINGS_OK", s.EMAIL_BACKEND)',
+            ],
+            cwd=str(django_settings.BASE_DIR),
+            env=env,
+            capture_output=True,
+        )
+
+    def _stderr(self, result):
+        return result.stderr.decode('utf-8', errors='replace')
+
+    def test_production_requires_email_backend(self):
+        result = self._load_settings()
+        self.assertNotEqual(result.returncode, 0)
+        stderr = self._stderr(result)
+        self.assertIn('ImproperlyConfigured', stderr)
+        self.assertIn('EMAIL_BACKEND', stderr)
+
+    def test_production_rejects_development_email_backends(self):
+        for backend in (
+            'django.core.mail.backends.console.EmailBackend',
+            'django.core.mail.backends.locmem.EmailBackend',
+            'django.core.mail.backends.filebased.EmailBackend',
+            'django.core.mail.backends.dummy.EmailBackend',
+        ):
+            with self.subTest(backend=backend):
+                result = self._load_settings(
+                    EMAIL_BACKEND=backend,
+                    EMAIL_HOST='smtp.example.com',
+                    DEFAULT_FROM_EMAIL='noreply@example.com',
+                )
+                self.assertNotEqual(result.returncode, 0)
+                stderr = self._stderr(result)
+                self.assertIn('ImproperlyConfigured', stderr)
+                self.assertIn('EMAIL_BACKEND', stderr)
+
+    def test_production_smtp_requires_host(self):
+        result = self._load_settings(
+            EMAIL_BACKEND=self.SMTP,
+            DEFAULT_FROM_EMAIL='noreply@example.com',
+        )
+        self.assertNotEqual(result.returncode, 0)
+        stderr = self._stderr(result)
+        self.assertIn('ImproperlyConfigured', stderr)
+        self.assertIn('EMAIL_HOST', stderr)
+
+    def test_production_smtp_requires_from_email(self):
+        result = self._load_settings(
+            EMAIL_BACKEND=self.SMTP,
+            EMAIL_HOST='smtp.example.com',
+        )
+        self.assertNotEqual(result.returncode, 0)
+        stderr = self._stderr(result)
+        self.assertIn('ImproperlyConfigured', stderr)
+        self.assertIn('DEFAULT_FROM_EMAIL', stderr)
+
+    def test_production_accepts_configured_smtp(self):
+        result = self._load_settings(
+            EMAIL_BACKEND=self.SMTP,
+            EMAIL_HOST='smtp.example.com',
+            EMAIL_PORT='587',
+            EMAIL_HOST_USER='mailer',
+            EMAIL_HOST_PASSWORD='secret',
+            EMAIL_USE_TLS='True',
+            DEFAULT_FROM_EMAIL='noreply@example.com',
+        )
+        self.assertEqual(result.returncode, 0, self._stderr(result))
+        self.assertIn(b'SETTINGS_OK', result.stdout)
+        self.assertIn(self.SMTP.encode(), result.stdout)
+
+    def test_development_defaults_to_console(self):
+        result = self._load_settings(DEBUG='True', REDIS_URL=None)
+        self.assertEqual(result.returncode, 0, self._stderr(result))
+        self.assertIn(
+            b'django.core.mail.backends.console.EmailBackend', result.stdout
+        )
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)

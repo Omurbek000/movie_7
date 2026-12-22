@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.db.models import Avg, Count, Q
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
                      MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
 from modeltranslation.admin import TranslationAdmin
@@ -97,6 +98,16 @@ class MovieAdmin(TranslationAdmin):
             'classes': ('collapse',)
         }),
     )
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).annotate(
+            annotated_avg_rating=Avg(
+                'ratings__stars', filter=Q(ratings__parent__isnull=True)
+            ),
+            annotated_count_people=Count(
+                'ratings', filter=Q(ratings__parent__isnull=True)
+            ),
+        )
 
     def get_avg_rating(self, obj):
         return obj.get_avg_rating()
