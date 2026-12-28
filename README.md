@@ -11,7 +11,7 @@
 [![JWT](https://img.shields.io/badge/JWT-SimpleJWT-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)](https://django-rest-framework-simplejwt.readthedocs.io/)
 [![Swagger](https://img.shields.io/badge/Swagger-UI-85EA2D?style=for-the-badge&logo=openapiinitiative&logoColor=black)](http://localhost:8000/en/docs/)
 
-[![Tests](https://img.shields.io/badge/Tests-156%20✅-44CC11?style=for-the-badge)](#-тесты)
+[![Tests](https://img.shields.io/badge/Tests-170%20✅-44CC11?style=for-the-badge)](#-тесты)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](#)
 
@@ -55,7 +55,7 @@
 | 🔍 **Фильтрация** | По жанру, году, стране, режиссёру, актёру |
 | 📖 **Поиск** | По названию фильма, описанию, имени режиссёра/актёра |
 | 📑 **Пагинация** | Настраиваемая пагинация списков и вложенных коллекций |
-| ⭐ **Рейтинги** | Оценки от 1 до 10 с комментариями (вложенность до 3 уровней, без циклов) |
+| ⭐ **Рейтинги** | Оценки 1–10, ответы с обязательным текстом (вложенность до 3 уровней, без циклов) |
 | ❤️ **Избранное** | Персональные списки избранных фильмов |
 | 📊 **История** | Отслеживание просмотренных фильмов (много записей) |
 | 🛡️ **Permissions** | Pro/Simple статусы; запись каталога — только staff |
@@ -144,6 +144,8 @@ python manage.py runserver
 >
 > Вложенные списки `ratings` в `/movie/{id}/` и `countries` в `/country/{id}/` пагинированы:
 > `?page=1&page_size=10` (по умолчанию 10, максимум 50), ответ — `{count, next, previous, results}`.
+> `movie_language` принимает `language` только `en`/`ru`/`ky`; язык уникален в пределах фильма (дубль → `400`).
+> Кадр `/moment/` создаётся только с изображением `movie_moment`.
 
 ### Актёры и Режиссёры
 
@@ -153,6 +155,10 @@ python manage.py runserver
 | `POST` | `/en/actor/` | Создать актёра | ✅ |
 | `GET` | `/en/director/` | Список режиссёров | ❌ |
 | `POST` | `/en/director/` | Создать режиссёра | ✅ |
+
+> При создании/обновлении передаётся дата рождения `actor_birth_date` / `director_birth_date` (`YYYY-MM-DD`).
+> Поля `actor_age` / `director_age` вычисляются из даты рождения на текущую дату и доступны только для чтения.
+> Дата рождения не может быть в будущем.
 
 ### Справочники
 
@@ -171,6 +177,9 @@ python manage.py runserver
 | `POST` | `/en/rating/` | Оставить отзыв | ✅ |
 | `POST` | `/en/favorite/` | Добавить в избранное | ✅ |
 | `GET` | `/en/history/` | История просмотров | ✅ |
+
+> В `/en/rating/` корневая оценка требует `stars` от 1 до 10 (текст необязателен),
+> а ответ требует непустой `text`; `stars` у ответа можно не указывать.
 
 ---
 
@@ -410,12 +419,17 @@ GET /ky/movie/1/
 | `year_exact` | Число | Точный год | `?year_exact=2024` |
 | `movie_time__gt` | Число | Длительность > мин | `?movie_time__gt=90` |
 
+`year` — целочисленный год (`PositiveSmallIntegerField`); в списке и деталях фильма отдаётся числом, например `2024`.
+
 ### Фильтры актёров
 
 | Параметр | Описание | Пример |
 |----------|----------|--------|
+| `actor_age` | Точный возраст | `?actor_age=30` |
 | `age_gte` | Возраст от | `?age_gte=30` |
 | `age_lte` | Возраст до | `?age_lte=50` |
+
+Возраст вычисляется из `actor_birth_date` на текущую дату; фильтры учитывают день рождения и 29 февраля.
 
 ### Поиск
 
@@ -477,14 +491,14 @@ python manage.py test movie --verbosity=2
 | `MovieAPITest` | 5 | CRUD фильмов, поиск, фильтры |
 | `CountryAPITest` | 2 | API стран |
 | `NestedPaginationQueryTest` | 5 | Пагинация вложенных фильмов/отзывов, query-count тесты, аннотации рейтинга в админке |
-| `RatingAPITest` | 9 | Рейтинги, дубли, ответы, запрет self/циклов и глубины > 3 |
+| `RatingAPITest` | 12 | Рейтинги, дубли, ответы, валидация текста/звёзд, запрет self/циклов и глубины > 3 |
 | `FavoriteAPITest` | 5 | Избранное и идемпотентность |
 | `UniquenessRaceTest` | 7 | Гонки уникальности: `IntegrityError` → `400`/`200`, транзакция остаётся рабочей |
 | `WriteThrottleTest` | 5 | Лимиты `rating`/`history`/`favorite`/`upload`, `429`, чтение не ограничено |
 | `UploadLimitsTest` | 12 | Лимиты загрузок: размер, формат (Pillow/расширение), разрешение изображений и видео |
-| `HistoryAPITest` | 3 | История просмотров (несколько записей) |
-| `ProfileAPITest` | 4 | Профиль пользователя, смена email и запрет дублей |
-| `DirectorActorGenreAPITest` | 7 | Справочники: запись только staff |
+| `HistoryAPITest` | 4 | История просмотров (несколько записей), индекс `(user, viewed_at)` |
+| `ProfileAPITest` | 5 | Профиль пользователя: `date_joined` вместо дублирующего `data_registered`, смена email и запрет дублей |
+| `DirectorActorGenreAPITest` | 9 | Справочники: запись только staff, choices/уникальность языков, обязательный кадр |
 | `ProContentTest` | 7 | Pro/Simple ограничение контента |
 | `ProContentLeakTest` | 10 | Pro-контент не утекает через вспомогательные endpoint'ы |
 | `ProtectedMediaTest` | 10 | Signed URL, запрет прямого доступа, X-Accel, path traversal |
@@ -492,9 +506,11 @@ python manage.py test movie --verbosity=2
 | `ProfileStatusTest` | 1 | Запрет самоповышения статуса |
 | `FavoriteOwnershipTest` | 2 | Избранное привязано к своему аккаунту |
 | `PasswordValidationTest` | 1 | Слабые пароли отклоняются |
-| `YearFilterTest` | 3 | Фильтры по году |
+| `YearFilterTest` | 4 | Фильтры по целочисленному году; формат `year` в списке и деталях |
+| `AgeComputationTest` | 4 | Дата рождения, вычисляемый возраст, read-only `age`, запрет будущей даты |
+| `ActorAgeFilterTest` | 2 | Фильтры возраста по дате рождения, включая 29 февраля |
 
-**Итого: 156 тестов ✅** (покрытие ~98%)
+**Итого: 170 тестов ✅** (покрытие ~97%)
 
 ---
 
@@ -526,14 +542,18 @@ movie_7/
         ├── permissions.py        # Кастомные права
         ├── translation.py        # Переводы (en/ru/ky)
         ├── validators.py         # Валидаторы загрузок (изображения/видео)
-        ├── tests.py              # 156 тестов
+        ├── tests.py              # 170 тестов
         ├── apps.py
         └── migrations/
             ├── 0001_initial.py
             ├── 0002_*_ky.py     # Миграция для кыргызского
             ├── 0003_*_more.py   # История (FK), уникальность оценок/избранного
             ├── 0004_*.py        # Уникальность непустого email (case-insensitive)
-            └── 0005_*.py        # Валидаторы загрузок (validators полей)
+            ├── 0005_*.py        # Валидаторы загрузок (validators полей)
+            ├── 0006_alter_movie_year.py # Movie.year — целочисленный год
+            ├── 0007_birth_dates_for_director_and_actor.py # Дата рождения режиссёров/актёров
+            ├── 0008_remove_profile_data_registered.py # Удаление дубля date_joined
+            └── 0009_alter_moments_movie_moment_and_more.py # Языки, рейтинги, кадры, индекс истории
 ```
 
 ---

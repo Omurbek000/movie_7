@@ -2,17 +2,34 @@ from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.db.models import Avg, Q
 from django.db.models.functions import Lower
+from django.utils import timezone
 from phonenumber_field.modelfields import PhoneNumberField
 from django.core.validators import (FileExtensionValidator, MinValueValidator,
                                     MaxValueValidator)
-from .validators import (ALLOWED_VIDEO_EXTENSIONS, validate_image_upload,
-                         validate_video_upload)
+from .validators import (ALLOWED_VIDEO_EXTENSIONS, validate_birth_date,
+                         validate_image_upload, validate_video_upload)
 
 # Статусы пользователей и контента
 STATUS_CHOICES = (
     ('pro', 'pro'),
     ('simple', 'simple')
 )
+
+LANGUAGE_CHOICES = (
+    ('en', 'English'),
+    ('ru', 'Russian'),
+    ('ky', 'Kyrgyz'),
+)
+
+
+def calculate_age(birth_date, today=None):
+    """Вычисляет полный возраст по дате рождения на today (по умолчанию сегодня)."""
+    if birth_date is None:
+        return None
+    today = today or timezone.localdate()
+    return today.year - birth_date.year - (
+        (today.month, today.day) < (birth_date.month, birth_date.day)
+    )
 
 
 class Profile(AbstractUser):
@@ -25,7 +42,6 @@ class Profile(AbstractUser):
         validators=[validate_image_upload],
     )
     status = models.CharField(choices=STATUS_CHOICES, default='simple')
-    data_registered = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
@@ -56,7 +72,7 @@ class Director(models.Model):
     """Режиссёр фильма"""
     director_name = models.CharField(max_length=64)
     director_bio = models.TextField()
-    director_age = models.PositiveSmallIntegerField(validators=[MinValueValidator(16), MaxValueValidator(95)])
+    director_birth_date = models.DateField(validators=[validate_birth_date])
     director_image = models.ImageField(
         upload_to='director_image/', null=True, blank=True,
         validators=[validate_image_upload],
@@ -68,12 +84,16 @@ class Director(models.Model):
     def __str__(self):
         return self.director_name
 
+    @property
+    def director_age(self):
+        return calculate_age(self.director_birth_date)
+
 
 class Actor(models.Model):
     """Актёр фильма"""
     actor_name = models.CharField(max_length=64)
     actor_bio = models.TextField()
-    actor_age = models.PositiveSmallIntegerField(validators=[MinValueValidator(0), MaxValueValidator(100)])
+    actor_birth_date = models.DateField(validators=[validate_birth_date])
     actor_image = models.ImageField(
         upload_to='actor_image/', null=True, blank=True,
         validators=[validate_image_upload],
@@ -84,6 +104,10 @@ class Actor(models.Model):
 
     def __str__(self):
         return self.actor_name
+
+    @property
+    def actor_age(self):
+        return calculate_age(self.actor_birth_date)
 
 
 class Genre(models.Model):
@@ -100,7 +124,7 @@ class Genre(models.Model):
 class Movie(models.Model):
     """Фильм: название, год, страна, режиссёр, актёры, жанр, видео, рейтинг"""
     movie_name = models.CharField(max_length=64)
-    year = models.DateField()
+    year = models.PositiveSmallIntegerField()
     country = models.ManyToManyField(Country, related_name='countries')
     director = models.ManyToManyField(Director)
     actor = models.ManyToManyField(Actor)
@@ -145,7 +169,7 @@ class Movie(models.Model):
 
 class MovieLanguage(models.Model):
     """Язык и видеофайл фильма"""
-    language = models.CharField(max_length=32)
+    language = models.CharField(max_length=32, choices=LANGUAGE_CHOICES)
     video = models.FileField(
         upload_to='movie_videos/', null=True, blank=True,
         validators=[
@@ -160,16 +184,22 @@ class MovieLanguage(models.Model):
 
     class Meta:
         ordering = ['id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['movie', 'language'],
+                name='unique_movie_language',
+            ),
+        ]
 
     def __str__(self):
-        return f'{self.language} - {self.movie.movie_name}'
+        return f'{self.get_language_display()} - {self.movie.movie_name}'
 
 
 class Moments(models.Model):
     """Кадры/скриншоты из фильма"""
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name='moments')
     movie_moment = models.ImageField(
-        upload_to='movie_moment/', null=True, blank=True,
+        upload_to='movie_moment/',
         validators=[validate_image_upload],
     )
 
@@ -186,10 +216,16 @@ MAX_RATING_DEPTH = 3
 class Rating(models.Model):
     """Отзыв и оценка фильма пользователем. Поддержка вложенных комментариев через parent"""
     user = models.ForeignKey(Profile, on_delete=models.CASCADE)
-    parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, blank=True)
+    parent = models.ForeignKey(
+        'self', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='replies',
+    )
     movie = models.ForeignKey(Movie, on_delete=models.CASCADE, related_name='ratings')
-    stars = models.PositiveSmallIntegerField(choices=[(i, str(i)) for i in range(1, 11)])
-    text = models.TextField()
+    stars = models.PositiveSmallIntegerField(
+        choices=[(i, str(i)) for i in range(1, 11)],
+        null=True, blank=True,
+    )
+    text = models.TextField(blank=True)
     created_date = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -199,6 +235,14 @@ class Rating(models.Model):
                 fields=['user', 'movie'],
                 condition=Q(parent__isnull=True),
                 name='unique_root_rating_per_user_movie',
+            ),
+            models.CheckConstraint(
+                condition=Q(stars__isnull=True) | Q(stars__gte=1, stars__lte=10),
+                name='rating_stars_range',
+            ),
+            models.CheckConstraint(
+                condition=Q(parent__isnull=False) | Q(stars__isnull=False),
+                name='rating_root_requires_stars',
             ),
         ]
 
@@ -263,6 +307,12 @@ class History(models.Model):
 
     class Meta:
         ordering = ['id']
+        indexes = [
+            models.Index(
+                fields=['user', 'viewed_at'],
+                name='history_user_viewed_idx',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.user} - {self.movie.movie_name}'

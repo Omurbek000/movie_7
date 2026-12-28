@@ -233,8 +233,8 @@ class ProfileSerializer(serializers.ModelSerializer):
     class Meta:
         model = Profile
         fields = ['id', 'username', 'email', 'first_name', 'last_name',
-                  'phone_number', 'age', 'avatar', 'status', 'data_registered']
-        read_only_fields = ['id', 'data_registered', 'status']
+                  'phone_number', 'age', 'avatar', 'status', 'date_joined']
+        read_only_fields = ['id', 'date_joined', 'status']
 
     def validate_email(self, value):
         return validate_unique_email(value, self.instance)
@@ -270,17 +270,27 @@ class CountrySerializer(serializers.ModelSerializer):
 
 
 class DirectorSerializer(serializers.ModelSerializer):
-    """Режиссёр"""
+    """Режиссёр (возраст вычисляется из даты рождения)"""
+    director_age = serializers.IntegerField(read_only=True)
+
     class Meta:
         model = Director
-        fields = ['id', 'director_name', 'director_bio', 'director_age', 'director_image']
+        fields = [
+            'id', 'director_name', 'director_bio', 'director_birth_date',
+            'director_age', 'director_image',
+        ]
 
 
 class ActorSerializer(serializers.ModelSerializer):
-    """Актёр"""
+    """Актёр (возраст вычисляется из даты рождения)"""
+    actor_age = serializers.IntegerField(read_only=True)
+
     class Meta:
         model = Actor
-        fields = ['id', 'actor_name', 'actor_bio', 'actor_age', 'actor_image']
+        fields = [
+            'id', 'actor_name', 'actor_bio', 'actor_birth_date',
+            'actor_age', 'actor_image',
+        ]
 
 
 class GenreSerializer(serializers.ModelSerializer):
@@ -303,17 +313,28 @@ class RatingSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'user', 'created_date']
 
     def validate_stars(self, value):
-        if value < 1 or value > 10:
+        if value is not None and (value < 1 or value > 10):
             raise serializers.ValidationError("Оценка должна быть от 1 до 10")
         return value
 
     def validate(self, attrs):
+        parent = attrs.get('parent', getattr(self.instance, 'parent', None))
+        stars = attrs.get('stars', getattr(self.instance, 'stars', None))
+        text = attrs.get('text', getattr(self.instance, 'text', ''))
+        if parent is None and stars is None:
+            raise serializers.ValidationError(
+                {'stars': 'Для оценки нужно указать звёзды от 1 до 10.'}
+            )
+        if parent is not None and not (text or '').strip():
+            raise serializers.ValidationError(
+                {'text': 'Для ответа нужно заполнить текст.'}
+            )
+
         request = self.context.get('request')
         if request is None or not request.user.is_authenticated:
             return attrs
 
         movie = attrs.get('movie', getattr(self.instance, 'movie', None))
-        parent = attrs.get('parent', getattr(self.instance, 'parent', None))
 
         protected_movie = movie or (parent.movie if parent is not None else None)
         if (protected_movie is not None
@@ -395,6 +416,40 @@ class MovieLanguageSerializer(serializers.ModelSerializer):
     class Meta:
         model = MovieLanguage
         fields = ['id', 'movie', 'language', 'video']
+        validators = []
+
+    def validate(self, attrs):
+        movie = attrs.get('movie', getattr(self.instance, 'movie', None))
+        language = attrs.get('language', getattr(self.instance, 'language', None))
+        if movie is not None and language is not None:
+            duplicates = MovieLanguage.objects.filter(
+                movie=movie, language=language
+            )
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            if duplicates.exists():
+                raise serializers.ValidationError(
+                    {'language': 'Для этого фильма этот язык уже указан.'}
+                )
+        return attrs
+
+    def create(self, validated_data):
+        try:
+            with transaction.atomic():
+                return super().create(validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {'language': 'Для этого фильма этот язык уже указан.'}
+            )
+
+    def update(self, instance, validated_data):
+        try:
+            with transaction.atomic():
+                return super().update(instance, validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {'language': 'Для этого фильма этот язык уже указан.'}
+            )
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -422,7 +477,6 @@ class MomentsSerializer(serializers.ModelSerializer):
 
 class MovieListSerializer(serializers.ModelSerializer):
     """Список фильмов (краткая карточка для ленты)"""
-    year = serializers.DateField(format='%Y')
     country = CountrySerializer(many=True, read_only=True)
     genre = GenreSerializer(many=True, read_only=True)
 
@@ -441,7 +495,6 @@ class PaginatedMovieListSerializer(serializers.Serializer):
 
 class MovieDetailSerializer(serializers.ModelSerializer):
     """Детальная информация о фильме со всеми связями"""
-    year = serializers.DateField(format='%d-%m-%Y')
     country = CountrySerializer(many=True, read_only=True)
     genre = GenreSerializer(many=True, read_only=True)
     director = DirectorSerializer(many=True, read_only=True)

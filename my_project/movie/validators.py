@@ -3,6 +3,7 @@ import os
 from PIL import Image, UnidentifiedImageError
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 ALLOWED_IMAGE_FORMATS = ('JPEG', 'PNG', 'WEBP')
 IMAGE_FORMAT_EXTENSIONS = {
@@ -68,3 +69,10 @@ def validate_video_upload(file):
             f'{_format_limit(settings.MAX_VIDEO_UPLOAD_SIZE)}.'
         )
     return file
+
+
+def validate_birth_date(value):
+    """Проверяет, что дата рождения не находится в будущем."""
+    if value > timezone.localdate():
+        raise ValidationError('Дата рождения не может быть в будущем.')
+    return value

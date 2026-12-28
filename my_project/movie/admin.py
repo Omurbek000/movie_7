@@ -147,9 +147,14 @@ class GenreAdmin(TranslationAdmin):
 @admin.register(Director)
 class DirectorAdmin(TranslationAdmin):
     """Режиссёры с inline-фильмами"""
-    list_display = ['director_name', 'director_age']
+    list_display = ['director_name', 'director_birth_date', 'director_age']
     search_fields = ['director_name']
-    list_filter = ['director_age']
+    list_filter = ['director_birth_date']
+
+    @admin.display(description='Возраст')
+    def director_age(self, obj):
+        return obj.director_age
+
     class Media:
         js = TRANSLATION_MEDIA['js']
         css = TRANSLATION_MEDIA['css']
@@ -158,9 +163,14 @@ class DirectorAdmin(TranslationAdmin):
 @admin.register(Actor)
 class ActorAdmin(TranslationAdmin):
     """Актёры с inline-фильмами"""
-    list_display = ['actor_name', 'actor_age']
+    list_display = ['actor_name', 'actor_birth_date', 'actor_age']
     search_fields = ['actor_name']
-    list_filter = ['actor_age']
+    list_filter = ['actor_birth_date']
+
+    @admin.display(description='Возраст')
+    def actor_age(self, obj):
+        return obj.actor_age
+
     class Media:
         js = TRANSLATION_MEDIA['js']
         css = TRANSLATION_MEDIA['css']
@@ -171,10 +181,10 @@ class ActorAdmin(TranslationAdmin):
 @admin.register(Profile)
 class ProfileAdmin(admin.ModelAdmin):
     """Профиль пользователя с избранным и историей"""
-    list_display = ['username', 'email', 'status', 'age', 'data_registered']
-    list_filter = ['status', 'data_registered']
+    list_display = ['username', 'email', 'status', 'age', 'date_joined']
+    list_filter = ['status', 'date_joined']
     search_fields = ['username', 'email', 'first_name', 'last_name']
-    readonly_fields = ['data_registered']
+    readonly_fields = ['date_joined']
     inlines = [FavoriteInline, RatingInline]
 
 

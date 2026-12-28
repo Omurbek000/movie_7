@@ -221,7 +221,7 @@ class DirectorViewSet(viewsets.ModelViewSet):
 
 
 class ActorViewSet(viewsets.ModelViewSet):
-    """CRUD актёров с поиском и фильтрацией по возрасту (запись — только staff)"""
+    """CRUD актёров с поиском и фильтрацией по вычисляемому возрасту (запись — только staff)"""
     queryset = Actor.objects.all()
     serializer_class = ActorSerializer
     permission_classes = [IsAdminOrReadOnly]

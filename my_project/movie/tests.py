@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import date, timedelta
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -13,23 +14,31 @@ from django.conf import settings as django_settings
 from django.core import mail
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
+from django.utils import timezone
 from rest_framework.test import APIClient, APITestCase as DRFAPITestCase
 from rest_framework import status
 from rest_framework_simplejwt.tokens import RefreshToken
-from datetime import date
 
 from .admin import MovieAdmin
 from .models import (Profile, Country, Director, Actor, Genre, Movie,
-                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
+                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie,
+                     History, calculate_age)
 from .throttles import WriteScopedRateThrottle
 
 Profile = get_user_model()
 
 ROOT_URLCONF = 'movie.tests_i18n_urls'
+
+
+def make_image_upload(name='image.png', size=(10, 10), fmt='PNG',
+                      content_type='image/png'):
+    buffer = io.BytesIO()
+    Image.new('RGB', size, 'red').save(buffer, format=fmt)
+    return SimpleUploadedFile(name, buffer.getvalue(), content_type=content_type)
 
 
 class APITestCase(DRFAPITestCase):
@@ -52,14 +61,16 @@ class ModelStrTest(TestCase):
         )
         self.country = Country.objects.create(country_name='Россия')
         self.director = Director.objects.create(
-            director_name='Таранов', director_bio='Био', director_age=45
+            director_name='Таранов', director_bio='Био',
+            director_birth_date=date(1980, 1, 1),
         )
         self.actor = Actor.objects.create(
-            actor_name='Сидоров', actor_bio='Био', actor_age=30
+            actor_name='Сидоров', actor_bio='Био',
+            actor_birth_date=date(1995, 1, 1),
         )
         self.genre = Genre.objects.create(genre_name='Комедия')
         self.movie = Movie.objects.create(
-            movie_name='Тест Фильм', year=date(2024, 1, 1),
+            movie_name='Тест Фильм', year=2024,
             movie_time=120, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=123',
             movie_image='test.jpg'
@@ -93,13 +104,15 @@ class ModelStrTest(TestCase):
 
     def test_movie_language_str(self):
         lang = MovieLanguage.objects.create(
-            language='Русский', movie=self.movie
+            language='ru', movie=self.movie
         )
-        self.assertIn('Русский', str(lang))
+        self.assertIn('Russian', str(lang))
         self.assertIn('Тест Фильм', str(lang))
 
     def test_moments_str(self):
-        moment = Moments.objects.create(movie=self.movie)
+        moment = Moments.objects.create(
+            movie=self.movie, movie_moment='movie_moment/test.jpg'
+        )
         self.assertIn('Тест Фильм', str(moment))
 
     def test_rating_str(self):
@@ -136,7 +149,7 @@ class MovieRatingTest(TestCase):
             username='user2', password='pass123'
         )
         self.movie = Movie.objects.create(
-            movie_name='Фильм', year=date(2024, 1, 1),
+            movie_name='Фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='test.jpg'
@@ -308,13 +321,15 @@ class MovieAPITest(APITestCase):
         self.country = Country.objects.create(country_name='США')
         self.genre = Genre.objects.create(genre_name='Боевик')
         self.director = Director.objects.create(
-            director_name='Нолан', director_bio='Био', director_age=55
+            director_name='Нолан', director_bio='Био',
+            director_birth_date=date(1970, 1, 1),
         )
         self.actor = Actor.objects.create(
-            actor_name='ДиКаприо', actor_bio='Био', actor_age=50
+            actor_name='ДиКаприо', actor_bio='Био',
+            actor_birth_date=date(1975, 1, 1),
         )
         self.movie = Movie.objects.create(
-            movie_name='Интерстеллар', year=date(2014, 11, 7),
+            movie_name='Интерстеллар', year=2014,
             movie_time=169, descriptions='Космос',
             movie_trailer='https://youtube.com/watch?v=abc',
             movie_image='interstellar.jpg', status_movie='simple'
@@ -357,7 +372,7 @@ class CountryAPITest(APITestCase):
     def setUp(self):
         self.country = Country.objects.create(country_name='Франция')
         self.movie = Movie.objects.create(
-            movie_name='Французский фильм', year=date(2020, 1, 1),
+            movie_name='Французский фильм', year=2020,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='fr.jpg'
@@ -385,7 +400,7 @@ class NestedPaginationQueryTest(APITestCase):
         self.movies = []
         for index in range(15):
             movie = Movie.objects.create(
-                movie_name=f'Фильм {index}', year=date(2020, 1, 1),
+                movie_name=f'Фильм {index}', year=2020,
                 movie_time=100, descriptions='Описание',
                 movie_trailer='https://youtube.com/watch?v=1',
                 movie_image=f'movie_{index}.jpg', status_movie='simple'
@@ -485,7 +500,7 @@ class NestedPaginationQueryTest(APITestCase):
             parent=self.movie.ratings.first(), stars=10, text='Ответ'
         )
         unrated_movie = Movie.objects.create(
-            movie_name='Без оценок', year=date(2021, 1, 1),
+            movie_name='Без оценок', year=2021,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=2',
             movie_image='unrated.jpg'
@@ -519,7 +534,7 @@ class RatingAPITest(APITestCase):
             username='rater', password='ratepass123'
         )
         self.movie = Movie.objects.create(
-            movie_name='Фильм для рейтинга', year=date(2023, 1, 1),
+            movie_name='Фильм для рейтинга', year=2023,
             movie_time=120, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='rate.jpg'
@@ -580,7 +595,7 @@ class RatingAPITest(APITestCase):
 
     def test_parent_must_belong_to_same_movie(self):
         other_movie = Movie.objects.create(
-            movie_name='Другой фильм', year=date(2022, 1, 1),
+            movie_name='Другой фильм', year=2022,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=2',
             movie_image='other.jpg'
@@ -624,6 +639,64 @@ class RatingAPITest(APITestCase):
         root.refresh_from_db()
         self.assertIsNone(root.parent)
 
+    def test_rating_validation_for_root_and_reply(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        root_without_stars = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'text': 'Без оценки'
+        })
+        self.assertEqual(
+            root_without_stars.status_code, status.HTTP_400_BAD_REQUEST
+        )
+        self.assertIn('stars', root_without_stars.data)
+
+        root = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'stars': 9
+        })
+        self.assertEqual(root.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(root.data['text'], '')
+
+        reply = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'parent': root.data['id'],
+            'text': 'Ответ без оценки',
+        })
+        self.assertEqual(reply.status_code, status.HTTP_201_CREATED)
+        self.assertIsNone(reply.data['stars'])
+
+        empty_reply = self.client.post('/en/rating/', {
+            'movie': self.movie.id, 'parent': root.data['id'], 'stars': 5
+        })
+        self.assertEqual(
+            empty_reply.status_code, status.HTTP_400_BAD_REQUEST
+        )
+        self.assertIn('text', empty_reply.data)
+
+    def test_rating_db_check_constraints(self):
+        for stars in (0, 11, None):
+            with self.subTest(stars=stars):
+                with self.assertRaises(IntegrityError):
+                    with transaction.atomic():
+                        Rating.objects.create(
+                            user=self.user, movie=self.movie,
+                            stars=stars, text='Некорректно',
+                        )
+        root = Rating.objects.create(
+            user=self.user, movie=self.movie, stars=8
+        )
+        self.assertEqual(root.text, '')
+        reply = Rating.objects.create(
+            user=self.user, movie=self.movie, parent=root, text='Ответ'
+        )
+        self.assertIsNone(reply.stars)
+
+    def test_rating_parent_related_name(self):
+        root = Rating.objects.create(
+            user=self.user, movie=self.movie, stars=8
+        )
+        reply = Rating.objects.create(
+            user=self.user, movie=self.movie, parent=root, text='Ответ'
+        )
+        self.assertEqual(list(root.replies.all()), [reply])
+
     def test_max_nesting_depth_enforced(self):
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
         root = self.client.post('/en/rating/', {
@@ -656,7 +729,7 @@ class FavoriteAPITest(APITestCase):
             username='favuser', password='favpass123'
         )
         self.movie = Movie.objects.create(
-            movie_name='Любимый фильм', year=date(2022, 1, 1),
+            movie_name='Любимый фильм', year=2022,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='fav.jpg'
@@ -709,7 +782,7 @@ class UniquenessRaceTest(APITestCase):
             username='raceuser', email='race@test.com', password='racepass123'
         )
         self.movie = Movie.objects.create(
-            movie_name='Фильм для гонок', year=date(2023, 1, 1),
+            movie_name='Фильм для гонок', year=2023,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='race.jpg'
@@ -781,7 +854,7 @@ class UniquenessRaceTest(APITestCase):
 
     def test_favorite_movie_update_race_returns_400(self):
         other_movie = Movie.objects.create(
-            movie_name='Другой фильм', year=date(2023, 1, 1),
+            movie_name='Другой фильм', year=2023,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=2',
             movie_image='race2.jpg'
@@ -845,7 +918,7 @@ class WriteThrottleTest(APITestCase):
             password='throttlepass123'
         )
         self.movie = Movie.objects.create(
-            movie_name='Фильм для лимитов', year=date(2023, 1, 1),
+            movie_name='Фильм для лимитов', year=2023,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='throttle.jpg'
@@ -957,7 +1030,7 @@ class UploadLimitsTest(APITestCase):
             password='staffpass123', is_staff=True
         )
         self.movie = Movie.objects.create(
-            movie_name='Фильм для загрузок', year=date(2023, 1, 1),
+            movie_name='Фильм для загрузок', year=2023,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='upload.jpg'
@@ -973,9 +1046,7 @@ class UploadLimitsTest(APITestCase):
 
     def _image_file(self, name='image.png', size=(10, 10), fmt='PNG',
                     content_type='image/png'):
-        buffer = io.BytesIO()
-        Image.new('RGB', size, 'red').save(buffer, format=fmt)
-        return SimpleUploadedFile(name, buffer.getvalue(), content_type=content_type)
+        return make_image_upload(name, size, fmt, content_type)
 
     def test_avatar_valid_png_uploaded(self):
         self._auth(self.user)
@@ -1070,7 +1141,7 @@ class UploadLimitsTest(APITestCase):
         response = self.client.post('/en/director/', {
             'director_name': 'Режиссёр',
             'director_bio': 'Биография',
-            'director_age': 40,
+            'director_birth_date': '1986-01-01',
             'director_image': gif,
         }, format='multipart')
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -1125,7 +1196,7 @@ class HistoryAPITest(APITestCase):
             username='historyuser', password='history123'
         )
         self.movie = Movie.objects.create(
-            movie_name='Просмотренный фильм', year=date(2021, 1, 1),
+            movie_name='Просмотренный фильм', year=2021,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='hist.jpg'
@@ -1151,7 +1222,7 @@ class HistoryAPITest(APITestCase):
 
     def test_history_keeps_multiple_movies(self):
         second_movie = Movie.objects.create(
-            movie_name='Второй фильм', year=date(2020, 1, 1),
+            movie_name='Второй фильм', year=2020,
             movie_time=100, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=2',
             movie_image='second.jpg'
@@ -1162,6 +1233,13 @@ class HistoryAPITest(APITestCase):
         self.assertEqual(second.status_code, status.HTTP_201_CREATED)
         response = self.client.get('/en/history/')
         self.assertEqual(len(response.data['results']), 2)
+
+    def test_history_has_user_viewed_index(self):
+        with connection.cursor() as cursor:
+            constraints = connection.introspection.get_constraints(
+                cursor, History._meta.db_table
+            )
+        self.assertIn('history_user_viewed_idx', constraints)
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
@@ -1209,6 +1287,24 @@ class ProfileAPITest(APITestCase):
         self.user.refresh_from_db()
         self.assertEqual(self.user.email, '')
 
+    def test_profile_uses_date_joined_without_duplicate(self):
+        field_names = {field.name for field in Profile._meta.get_fields()}
+        self.assertIn('date_joined', field_names)
+        self.assertNotIn('data_registered', field_names)
+
+        response = self.client.get(f'/en/user/{self.user.id}/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('date_joined', response.data)
+        self.assertNotIn('data_registered', response.data)
+
+        old_date_joined = self.user.date_joined
+        response = self.client.patch(f'/en/user/{self.user.id}/', {
+            'date_joined': '2000-01-01T00:00:00Z',
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.date_joined, old_date_joined)
+
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class DirectorActorGenreAPITest(APITestCase):
@@ -1225,7 +1321,7 @@ class DirectorActorGenreAPITest(APITestCase):
         response = self.client.post('/en/director/', {
             'director_name': 'Новый режиссёр',
             'director_bio': 'Биография',
-            'director_age': 40
+            'director_birth_date': '1986-01-01'
         })
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
@@ -1233,13 +1329,14 @@ class DirectorActorGenreAPITest(APITestCase):
         response = self.client.post('/en/director/', {
             'director_name': 'Режиссёр',
             'director_bio': 'Био',
-            'director_age': 40
+            'director_birth_date': '1986-01-01'
         })
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_director_list(self):
         Director.objects.create(
-            director_name='Тест', director_bio='Био', director_age=30
+            director_name='Тест', director_bio='Био',
+            director_birth_date=date(1995, 1, 1),
         )
         response = self.client.get('/en/director/')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -1249,7 +1346,7 @@ class DirectorActorGenreAPITest(APITestCase):
         response = self.client.post('/en/actor/', {
             'actor_name': 'Новый актёр',
             'actor_bio': 'Биография',
-            'actor_age': 35
+            'actor_birth_date': '1991-01-01'
         })
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
@@ -1268,10 +1365,12 @@ class DirectorActorGenreAPITest(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}')
 
         director = self.client.post('/en/director/', {
-            'director_name': 'Чужой', 'director_bio': 'Био', 'director_age': 30
+            'director_name': 'Чужой', 'director_bio': 'Био',
+            'director_birth_date': '1995-01-01',
         })
         actor = self.client.post('/en/actor/', {
-            'actor_name': 'Чужой', 'actor_bio': 'Био', 'actor_age': 30
+            'actor_name': 'Чужой', 'actor_bio': 'Био',
+            'actor_birth_date': '1995-01-01',
         })
         genre = self.client.post('/en/genre/', {'genre_name': 'Чужой'})
 
@@ -1281,7 +1380,7 @@ class DirectorActorGenreAPITest(APITestCase):
 
     def test_staff_can_create_movie_language_and_moment(self):
         movie = Movie.objects.create(
-            movie_name='Фильм', year=date(2024, 1, 1),
+            movie_name='Фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='m.jpg'
@@ -1291,10 +1390,70 @@ class DirectorActorGenreAPITest(APITestCase):
         language = self.client.post('/en/movie_language/', {
             'movie': movie.id, 'language': 'ru'
         })
-        moment = self.client.post('/en/moment/', {'movie': movie.id})
+        media_root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, media_root, ignore_errors=True)
+        with override_settings(MEDIA_ROOT=media_root):
+            moment = self.client.post('/en/moment/', {
+                'movie': movie.id,
+                'movie_moment': make_image_upload('moment.png'),
+            }, format='multipart')
 
         self.assertEqual(language.status_code, status.HTTP_201_CREATED)
         self.assertEqual(moment.status_code, status.HTTP_201_CREATED)
+
+    def test_movie_language_choices_and_uniqueness(self):
+        movie = Movie.objects.create(
+            movie_name='Фильм', year=2024,
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='m.jpg'
+        )
+        other_movie = Movie.objects.create(
+            movie_name='Другой фильм', year=2023,
+            movie_time=80, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=2',
+            movie_image='m2.jpg'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+
+        first = self.client.post('/en/movie_language/', {
+            'movie': movie.id, 'language': 'ru'
+        })
+        duplicate = self.client.post('/en/movie_language/', {
+            'movie': movie.id, 'language': 'ru'
+        })
+        invalid = self.client.post('/en/movie_language/', {
+            'movie': movie.id, 'language': 'de'
+        })
+        other = self.client.post('/en/movie_language/', {
+            'movie': other_movie.id, 'language': 'ru'
+        })
+
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(duplicate.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            duplicate.data['language'][0],
+            'Для этого фильма этот язык уже указан.',
+        )
+        self.assertEqual(invalid.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('language', invalid.data)
+        self.assertEqual(other.status_code, status.HTTP_201_CREATED)
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                MovieLanguage.objects.create(movie=movie, language='ru')
+
+    def test_moment_requires_image(self):
+        movie = Movie.objects.create(
+            movie_name='Фильм', year=2024,
+            movie_time=90, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='m.jpg'
+        )
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}')
+        response = self.client.post('/en/moment/', {'movie': movie.id})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('movie_moment', response.data)
 
 
 # ==================== ТЕСТЫ БЕЗОПАСНОСТИ ====================
@@ -1313,13 +1472,13 @@ class ProContentTest(APITestCase):
         self.simple_refresh = RefreshToken.for_user(self.simple_user)
         self.pro_refresh = RefreshToken.for_user(self.pro_user)
         self.simple_movie = Movie.objects.create(
-            movie_name='Простой фильм', year=date(2024, 1, 1),
+            movie_name='Простой фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='simple.jpg', status_movie='simple'
         )
         self.pro_movie = Movie.objects.create(
-            movie_name='Про фильм', year=date(2024, 1, 1),
+            movie_name='Про фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='pro.jpg', status_movie='pro'
@@ -1383,13 +1542,13 @@ class ProContentLeakTest(APITestCase):
         self.staff_refresh = RefreshToken.for_user(self.staff_user)
         self.country = Country.objects.create(country_name='Тестовая страна')
         self.simple_movie = Movie.objects.create(
-            movie_name='Доступный фильм', year=date(2024, 1, 1),
+            movie_name='Доступный фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='simple.jpg', status_movie='simple'
         )
         self.pro_movie = Movie.objects.create(
-            movie_name='Закрытый фильм', year=date(2024, 1, 1),
+            movie_name='Закрытый фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=2',
             movie_image='pro.jpg', status_movie='pro'
@@ -1402,8 +1561,12 @@ class ProContentLeakTest(APITestCase):
         self.pro_language = MovieLanguage.objects.create(
             movie=self.pro_movie, language='ru'
         )
-        self.simple_moment = Moments.objects.create(movie=self.simple_movie)
-        self.pro_moment = Moments.objects.create(movie=self.pro_movie)
+        self.simple_moment = Moments.objects.create(
+            movie=self.simple_movie, movie_moment='movie_moment/simple.jpg'
+        )
+        self.pro_moment = Moments.objects.create(
+            movie=self.pro_movie, movie_moment='movie_moment/pro.jpg'
+        )
 
     def test_movie_language_hides_pro(self):
         response = self.client.get('/en/movie_language/')
@@ -1671,7 +1834,7 @@ class RatingOwnershipTest(APITestCase):
         self.user_a = Profile.objects.create_user(username='aa', password='aaa123')
         self.user_b = Profile.objects.create_user(username='bb', password='bbb123')
         self.movie = Movie.objects.create(
-            movie_name='Фильм', year=date(2024, 1, 1),
+            movie_name='Фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='m.jpg'
@@ -1727,7 +1890,7 @@ class FavoriteOwnershipTest(APITestCase):
         self.user_a = Profile.objects.create_user(username='fa', password='faa123')
         self.user_b = Profile.objects.create_user(username='fb', password='fbb123')
         self.movie = Movie.objects.create(
-            movie_name='Фильм', year=date(2024, 1, 1),
+            movie_name='Фильм', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='m.jpg'
@@ -1774,17 +1937,17 @@ class PasswordValidationTest(APITestCase):
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class YearFilterTest(APITestCase):
-    """Фильтры по году работают по компоненту года"""
+    """Фильтры по целочисленному году"""
 
     def setUp(self):
         self.movie_2020 = Movie.objects.create(
-            movie_name='Фильм 2020', year=date(2020, 5, 5),
+            movie_name='Фильм 2020', year=2020,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='m2020.jpg', status_movie='simple'
         )
         self.movie_2022 = Movie.objects.create(
-            movie_name='Фильм 2022', year=date(2022, 1, 1),
+            movie_name='Фильм 2022', year=2022,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='m2022.jpg', status_movie='simple'
@@ -1806,6 +1969,147 @@ class YearFilterTest(APITestCase):
         names = [m['movie_name'] for m in response.data['results']]
         self.assertIn('Фильм 2020', names)
         self.assertNotIn('Фильм 2022', names)
+
+    def test_year_returns_integer_in_list_and_detail(self):
+        response = self.client.get('/en/movie/')
+        item = next(
+            movie for movie in response.data['results']
+            if movie['id'] == self.movie_2020.id
+        )
+        self.assertEqual(item['year'], 2020)
+        self.assertIsInstance(item['year'], int)
+
+        response = self.client.get(f'/en/movie/{self.movie_2020.id}/')
+        self.assertEqual(response.data['year'], 2020)
+        self.assertIsInstance(response.data['year'], int)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class AgeComputationTest(APITestCase):
+    """Возраст режиссёров и актёров вычисляется из даты рождения"""
+
+    def setUp(self):
+        self.staff = Profile.objects.create_user(
+            username='ageadmin', password='agepass123', is_staff=True
+        )
+        self.refresh = RefreshToken.for_user(self.staff)
+
+    def _auth(self):
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {self.refresh.access_token}'
+        )
+
+    def test_calculate_age_handles_birthday_and_leap_day(self):
+        self.assertEqual(
+            calculate_age(date(2000, 6, 15), today=date(2026, 6, 14)), 25
+        )
+        self.assertEqual(
+            calculate_age(date(2000, 6, 15), today=date(2026, 6, 15)), 26
+        )
+        self.assertEqual(
+            calculate_age(date(2000, 2, 29), today=date(2026, 2, 28)), 25
+        )
+        self.assertEqual(
+            calculate_age(date(2000, 2, 29), today=date(2026, 3, 1)), 26
+        )
+
+    def test_director_create_uses_birth_date_and_returns_age(self):
+        self._auth()
+        birth_date = date(1986, 1, 1)
+        response = self.client.post('/en/director/', {
+            'director_name': 'Режиссёр',
+            'director_bio': 'Биография',
+            'director_birth_date': birth_date.isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['director_birth_date'], '1986-01-01')
+        self.assertEqual(
+            response.data['director_age'], calculate_age(birth_date)
+        )
+        self.assertEqual(
+            Director.objects.get(pk=response.data['id']).director_birth_date,
+            birth_date,
+        )
+
+    def test_actor_age_is_read_only_and_computed(self):
+        self._auth()
+        birth_date = date(1991, 1, 1)
+        response = self.client.post('/en/actor/', {
+            'actor_name': 'Актёр',
+            'actor_bio': 'Биография',
+            'actor_birth_date': birth_date.isoformat(),
+            'actor_age': 999,
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(response.data['actor_age'], calculate_age(birth_date))
+
+    def test_future_birth_date_is_rejected(self):
+        self._auth()
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        response = self.client.post('/en/director/', {
+            'director_name': 'Будущий',
+            'director_bio': 'Биография',
+            'director_birth_date': tomorrow.isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('director_birth_date', response.data)
+
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class ActorAgeFilterTest(APITestCase):
+    """Фильтры по вычисляемому возрасту актёров"""
+
+    def setUp(self):
+        today = timezone.localdate()
+        self.actor_25 = Actor.objects.create(
+            actor_name='25 лет', actor_bio='Био',
+            actor_birth_date=date(today.year - 25, 1, 1),
+        )
+        self.actor_30 = Actor.objects.create(
+            actor_name='30 лет', actor_bio='Био',
+            actor_birth_date=date(today.year - 30, 1, 1),
+        )
+        self.actor_40 = Actor.objects.create(
+            actor_name='40 лет', actor_bio='Био',
+            actor_birth_date=date(today.year - 40, 1, 1),
+        )
+
+    def _names(self, query):
+        response = self.client.get(f'/en/actor/?{query}')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        return [actor['actor_name'] for actor in response.data['results']]
+
+    def test_age_range_and_exact(self):
+        self.assertEqual(
+            set(self._names('age_gte=30&age_lte=35')), {'30 лет'}
+        )
+        self.assertEqual(
+            set(self._names('age_gte=30')), {'30 лет', '40 лет'}
+        )
+        self.assertEqual(
+            set(self._names('age_lte=30')), {'25 лет', '30 лет'}
+        )
+        self.assertEqual(set(self._names('actor_age=30')), {'30 лет'})
+
+    def test_age_filter_on_leap_day_boundary(self):
+        Actor.objects.all().delete()
+        Actor.objects.create(
+            actor_name='Родился 29 февраля', actor_bio='Био',
+            actor_birth_date=date(2000, 2, 29),
+        )
+        Actor.objects.create(
+            actor_name='Родился 1 марта', actor_bio='Био',
+            actor_birth_date=date(2000, 3, 1),
+        )
+        with patch(
+            'movie.filter.timezone.localdate', return_value=date(2024, 2, 29)
+        ):
+            self.assertEqual(
+                set(self._names('age_gte=24')), {'Родился 29 февраля'}
+            )
+            self.assertEqual(
+                set(self._names('age_lte=23')), {'Родился 1 марта'}
+            )
 
 
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
@@ -2185,13 +2489,13 @@ class ProtectedMediaTest(APITestCase):
         self.pro_refresh = RefreshToken.for_user(self.pro_user)
 
         self.simple_movie = Movie.objects.create(
-            movie_name='Media Simple', year=date(2024, 1, 1),
+            movie_name='Media Simple', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=1',
             movie_image='simple.jpg', status_movie='simple'
         )
         self.pro_movie = Movie.objects.create(
-            movie_name='Media Pro', year=date(2024, 1, 1),
+            movie_name='Media Pro', year=2024,
             movie_time=90, descriptions='Описание',
             movie_trailer='https://youtube.com/watch?v=2',
             movie_image='pro.jpg', status_movie='pro'
