@@ -1,8 +1,21 @@
 from django.contrib import admin
 from django.db.models import Avg, Count, Q
-from .models import (Profile, Country, Director, Actor, Genre, Movie,
-                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
 from modeltranslation.admin import TranslationAdmin
+
+from .models import (
+    Actor,
+    Country,
+    Director,
+    Favorite,
+    FavoriteMovie,
+    Genre,
+    History,
+    Moments,
+    Movie,
+    MovieLanguage,
+    Profile,
+    Rating,
+)
 
 # Общий Media для admin с modeltranslation
 TRANSLATION_MEDIA = {
@@ -109,13 +122,13 @@ class MovieAdmin(TranslationAdmin):
             ),
         )
 
+    @admin.display(description='Средний рейтинг')
     def get_avg_rating(self, obj):
         return obj.get_avg_rating()
-    get_avg_rating.short_description = 'Средний рейтинг'
 
+    @admin.display(description='Кол-во оценок')
     def get_count_people(self, obj):
         return obj.get_count_people()
-    get_count_people.short_description = 'Кол-во оценок'
 
     class Media:
         js = TRANSLATION_MEDIA['js']
@@ -209,9 +222,9 @@ class FavoriteAdmin(admin.ModelAdmin):
     search_fields = ['user__username']
     inlines = [FavoriteMovieInline]
 
+    @admin.display(description='Фильмов')
     def get_movies_count(self, obj):
         return obj.favoritemovie_set.count()
-    get_movies_count.short_description = 'Фильмов'
 
 
 @admin.register(FavoriteMovie)

@@ -2,18 +2,33 @@
 URL-маршруты приложения movie.
 Все маршруты попадают под i18n-префикс /<lang>/
 """
-from django.urls import path, include
+from django.urls import include, path
 from rest_framework import routers
 from rest_framework_simplejwt.views import TokenRefreshView
-from .views import (RegisterView, CustomLoginView, LogoutView, SocialTokenView,
-                    PasswordChangeView, PasswordResetRequestView,
+
+from .views import (
+                    ActorViewSet,
+                    CountryAPIView,
+                    CountryDetailAPIView,
+                    CustomLoginView,
+                    DirectorViewSet,
+                    FavoriteMovieViewSet,
+                    FavoriteViewSet,
+                    GenreViewSet,
+                    HistoryViewSet,
+                    LogoutView,
+                    MomentsViewSet,
+                    MovieDetailAPIView,
+                    MovieLanguageViewSet,
+                    MovieListAPIView,
+                    PasswordChangeView,
                     PasswordResetConfirmView,
-                    ProfileViewSet, CountryAPIView, CountryDetailAPIView,
-                    DirectorViewSet, ActorViewSet, GenreViewSet,
-                    MovieListAPIView, MovieDetailAPIView,
-                    MovieLanguageViewSet, MomentsViewSet,
-                    RatingViewSet, FavoriteViewSet,
-                    FavoriteMovieViewSet, HistoryViewSet)
+                    PasswordResetRequestView,
+                    ProfileViewSet,
+                    RatingViewSet,
+                    RegisterView,
+                    SocialTokenView,
+)
 
 # Router для ViewSet'ов (автоматические CRUD-маршруты)
 router = routers.SimpleRouter()

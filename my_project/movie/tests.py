@@ -1,32 +1,54 @@
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from datetime import date, timedelta
+from unittest import skipUnless
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from PIL import Image
+import redis
 from django.conf import settings as django_settings
-from django.core import mail
-from django.core.cache import cache
-from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError, connection, transaction
-from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
+from django.core import mail
+from django.core.cache import cache, caches
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import IntegrityError, connection, connections, transaction
+from django.test import (
+    RequestFactory,
+    SimpleTestCase,
+    TestCase,
+    TransactionTestCase,
+    override_settings,
+)
 from django.utils import timezone
-from rest_framework.test import APIClient, APITestCase as DRFAPITestCase
+from PIL import Image
 from rest_framework import status
+from rest_framework.test import APIClient
+from rest_framework.test import APITestCase as DRFAPITestCase
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from .admin import MovieAdmin
-from .models import (Profile, Country, Director, Actor, Genre, Movie,
-                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie,
-                     History, calculate_age)
+from .models import (
+    Actor,
+    Country,
+    Director,
+    Favorite,
+    FavoriteMovie,
+    Genre,
+    History,
+    Moments,
+    Movie,
+    MovieLanguage,
+    Rating,
+    calculate_age,
+)
 from .throttles import WriteScopedRateThrottle
 
 Profile = get_user_model()
@@ -46,7 +68,36 @@ class APITestCase(DRFAPITestCase):
 
     def _pre_setup(self):
         cache.clear()
-        super()._pre_setup()
+        super()._pre_setup()  # type: ignore[misc]
+
+
+@override_settings(ROOT_URLCONF='my_project.urls')
+class RootRedirectTest(SimpleTestCase):
+    """Редирект с корня сайта на Swagger UI."""
+
+    def test_root_redirects_to_swagger_ui(self):
+        response = self.client.get('/')
+        self.assertEqual(response.status_code, status.HTTP_302_FOUND)
+        self.assertEqual(response['Location'], '/en/docs/')
+
+        followed = self.client.get('/', follow=True)
+        self.assertEqual(followed.status_code, status.HTTP_200_OK)
+
+
+class MiddlewareOrderTest(SimpleTestCase):
+    """LocaleMiddleware должен идти после SessionMiddleware и до CommonMiddleware."""
+
+    def test_locale_middleware_between_session_and_common(self):
+        middleware = list(django_settings.MIDDLEWARE)
+        session = middleware.index(
+            'django.contrib.sessions.middleware.SessionMiddleware'
+        )
+        locale = middleware.index('django.middleware.locale.LocaleMiddleware')
+        common = middleware.index(
+            'django.middleware.common.CommonMiddleware'
+        )
+        self.assertLess(session, locale)
+        self.assertLess(locale, common)
 
 
 # ==================== ТЕСТЫ МОДЕЛЕЙ ====================
@@ -519,7 +570,7 @@ class NestedPaginationQueryTest(APITestCase):
             ]
         by_id = {
             movie.id: (float(avg), count)
-            for movie, (avg, count) in zip(movies, stats)
+            for movie, (avg, count) in zip(movies, stats, strict=True)
         }
         self.assertEqual(by_id[self.movie.id], (4.67, 15))
         self.assertEqual(by_id[unrated_movie.id], (0, 0))
@@ -1056,7 +1107,7 @@ class UploadLimitsTest(APITestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.user.refresh_from_db()
-        self.assertTrue(self.user.avatar.name.startswith('user_avatar/'))
+        self.assertTrue((self.user.avatar.name or '').startswith('user_avatar/'))
 
     def test_avatar_rejects_non_image(self):
         self._auth(self.user)
@@ -2284,10 +2335,12 @@ class PasswordResetTest(APITestCase):
 
     def _extract_credentials(self):
         self.assertEqual(len(mail.outbox), 1)
-        body = mail.outbox[0].body
-        uid = re.search(r'uid: (\S+)', body).group(1)
-        token = re.search(r'token: (\S+)', body).group(1)
-        return uid, token
+        body = str(mail.outbox[0].body)
+        uid_match = re.search(r'uid: (\S+)', body)
+        token_match = re.search(r'token: (\S+)', body)
+        assert uid_match is not None
+        assert token_match is not None
+        return uid_match.group(1), token_match.group(1)
 
     def test_reset_request_sends_email(self):
         response = self._request_reset()
@@ -2466,6 +2519,85 @@ class SettingsFailFastTest(SimpleTestCase):
         )
 
 
+class SecuritySettingsTest(SimpleTestCase):
+    """P2-7: CORS/CSRF/proxy настраиваются безопасно для production."""
+
+    def _load_settings(self, **overrides):
+        env = os.environ.copy()
+        for key in (
+            'CORS_ALLOWED_ORIGINS',
+            'CORS_ALLOW_CREDENTIALS',
+            'CSRF_TRUSTED_ORIGINS',
+            'USE_X_FORWARDED_PROTO',
+        ):
+            env.pop(key, None)
+        env.update({
+            'SECRET_KEY': 'test-secret-key-for-local-run-only-0123456789abcdefghijklmnop',
+            'DEBUG': 'False',
+            'ALLOWED_HOSTS': 'example.com',
+            'REDIS_URL': 'redis://127.0.0.1:6379/1',
+            'EMAIL_BACKEND': 'django.core.mail.backends.smtp.EmailBackend',
+            'EMAIL_HOST': 'smtp.example.com',
+            'DEFAULT_FROM_EMAIL': 'noreply@example.com',
+            'PYTHONUTF8': '1',
+            'PYTHONIOENCODING': 'utf-8',
+        })
+        env.update(overrides)
+        for key, value in list(env.items()):
+            if value is None:
+                env.pop(key)
+        script = (
+            'import json, my_project.settings as s\n'
+            'print("SETTINGS_OK", json.dumps({\n'
+            '    "cors": s.CORS_ALLOWED_ORIGINS,\n'
+            '    "csrf": s.CSRF_TRUSTED_ORIGINS,\n'
+            '    "proxy": getattr(s, "SECURE_PROXY_SSL_HEADER", None),\n'
+            '}))\n'
+        )
+        result = subprocess.run(
+            [sys.executable, '-c', script],
+            cwd=str(django_settings.BASE_DIR),
+            env=env,
+            capture_output=True,
+        )
+        self.assertEqual(
+            result.returncode, 0,
+            result.stderr.decode('utf-8', errors='replace'),
+        )
+        marker = b'SETTINGS_OK '
+        self.assertIn(marker, result.stdout)
+        return json.loads(result.stdout.split(marker, 1)[1].decode('utf-8'))
+
+    def test_production_defaults_have_no_dev_cors_and_no_proxy_trust(self):
+        data = self._load_settings()
+        self.assertEqual(data['cors'], [])
+        self.assertEqual(data['csrf'], [])
+        self.assertIsNone(data['proxy'])
+
+    def test_production_uses_explicit_cors_csrf_and_proxy_env(self):
+        data = self._load_settings(
+            CORS_ALLOWED_ORIGINS='https://app.example.com, https://admin.example.com',
+            CSRF_TRUSTED_ORIGINS='https://example.com,https://www.example.com',
+            USE_X_FORWARDED_PROTO='True',
+        )
+        self.assertEqual(
+            data['cors'],
+            ['https://app.example.com', 'https://admin.example.com'],
+        )
+        self.assertEqual(
+            data['csrf'],
+            ['https://example.com', 'https://www.example.com'],
+        )
+        self.assertEqual(data['proxy'], ['HTTP_X_FORWARDED_PROTO', 'https'])
+
+    def test_development_keeps_dev_cors_origins_without_proxy_trust(self):
+        data = self._load_settings(DEBUG='True')
+        self.assertIn('http://localhost:5173', data['cors'])
+        self.assertIn('http://127.0.0.1:5173', data['cors'])
+        self.assertEqual(data['csrf'], [])
+        self.assertIsNone(data['proxy'])
+
+
 @override_settings(ROOT_URLCONF=ROOT_URLCONF)
 class ProtectedMediaTest(APITestCase):
     """P0-3: Pro-видео и кадры доступны только по signed URL или Pro/staff."""
@@ -2531,11 +2663,11 @@ class ProtectedMediaTest(APITestCase):
     def test_public_and_simple_media_are_open(self):
         response = self.client.get('/media/movie_videos/simple.mp4')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(b''.join(response.streaming_content), b'simple-video')
+        self.assertEqual(b''.join(response.streaming_content), b'simple-video')  # type: ignore[attr-defined]
 
         response = self.client.get('/media/movie_image/public.jpg')
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(b''.join(response.streaming_content), b'public-image')
+        self.assertEqual(b''.join(response.streaming_content), b'public-image')  # type: ignore[attr-defined]
 
     def test_pro_media_forbidden_without_token(self):
         response = self.client.get('/media/movie_videos/pro.mp4')
@@ -2559,7 +2691,7 @@ class ProtectedMediaTest(APITestCase):
         self.assertTrue(parts.query)
         media = self.client.get(f'{parts.path}?{parts.query}')
         self.assertEqual(media.status_code, status.HTTP_200_OK)
-        self.assertEqual(b''.join(media.streaming_content), b'pro-video')
+        self.assertEqual(b''.join(media.streaming_content), b'pro-video')  # type: ignore[attr-defined]
 
     def test_pro_moment_signed_url_from_api(self):
         self.client.credentials(
@@ -2575,7 +2707,7 @@ class ProtectedMediaTest(APITestCase):
         self.assertTrue(parts.query)
         media = self.client.get(f'{parts.path}?{parts.query}')
         self.assertEqual(media.status_code, status.HTTP_200_OK)
-        self.assertEqual(b''.join(media.streaming_content), b'pro-moment')
+        self.assertEqual(b''.join(media.streaming_content), b'pro-moment')  # type: ignore[attr-defined]
 
     def test_staff_session_can_access_pro_media(self):
         self.client.force_login(self.staff_user)
@@ -2616,3 +2748,319 @@ class ProtectedMediaTest(APITestCase):
             response['X-Accel-Redirect'],
             '/__protected_media__/movie_videos/pro.mp4'
         )
+
+
+# ==================== P2-12: ЛОКАЛИЗАЦИЯ И ИНТЕГРАЦИЯ ====================
+
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class LocalizationAPITest(APITestCase):
+    """P2-12: маршруты /ru/ и /ky/ отдают переводы контента."""
+
+    def setUp(self):
+        self.country = Country.objects.create(
+            country_name='USA', country_name_ru='США', country_name_ky='АКШ',
+        )
+        self.genre = Genre.objects.create(
+            genre_name='Drama', genre_name_ru='Драма', genre_name_ky='Драма',
+        )
+        self.director = Director.objects.create(
+            director_name='Nolan', director_name_ru='Нолан', director_name_ky='Нолан',
+            director_bio='Bio', director_bio_ru='Био', director_bio_ky='Био',
+            director_birth_date=date(1970, 7, 30),
+        )
+        self.actor = Actor.objects.create(
+            actor_name='DiCaprio', actor_name_ru='ДиКаприо', actor_name_ky='ДиКаприо',
+            actor_bio='Bio', actor_bio_ru='Био', actor_bio_ky='Био',
+            actor_birth_date=date(1974, 11, 11),
+        )
+        self.movie = Movie.objects.create(
+            movie_name='English title',
+            movie_name_ru='Русское название',
+            movie_name_ky='Кыргызча аталышы',
+            descriptions='English description',
+            descriptions_ru='Русское описание',
+            descriptions_ky='Кыргызча сүрөттөмө',
+            year=2024, movie_time=120, status_movie='simple',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='localization.jpg',
+        )
+        self.movie.country.add(self.country)
+        self.movie.genre.add(self.genre)
+        self.movie.director.add(self.director)
+        self.movie.actor.add(self.actor)
+
+    def _movie_list_item(self, language):
+        response = self.client.get(f'/{language}/movie/')
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response['Content-Language'], language)
+        return response, next(
+            item for item in response.data['results']
+            if item['id'] == self.movie.id
+        )
+
+    def test_ru_list_and_detail_use_russian_translations(self):
+        _, item = self._movie_list_item('ru')
+        self.assertEqual(item['movie_name'], 'Русское название')
+        self.assertEqual(item['country'][0]['country_name'], 'США')
+        self.assertEqual(item['genre'][0]['genre_name'], 'Драма')
+
+        detail = self.client.get(f'/ru/movie/{self.movie.id}/')
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail['Content-Language'], 'ru')
+        self.assertEqual(detail.data['movie_name'], 'Русское название')
+        self.assertEqual(detail.data['descriptions'], 'Русское описание')
+        self.assertEqual(detail.data['director'][0]['director_name'], 'Нолан')
+        self.assertEqual(detail.data['actor'][0]['actor_name'], 'ДиКаприо')
+
+    def test_ky_list_and_detail_use_kyrgyz_translations(self):
+        _, item = self._movie_list_item('ky')
+        self.assertEqual(item['movie_name'], 'Кыргызча аталышы')
+        self.assertEqual(item['country'][0]['country_name'], 'АКШ')
+
+        detail = self.client.get(f'/ky/movie/{self.movie.id}/')
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail['Content-Language'], 'ky')
+        self.assertEqual(detail.data['movie_name'], 'Кыргызча аталышы')
+        self.assertEqual(detail.data['descriptions'], 'Кыргызча сүрөттөмө')
+
+    def test_en_keeps_default_translations(self):
+        _, item = self._movie_list_item('en')
+        self.assertEqual(item['movie_name'], 'English title')
+        detail = self.client.get(f'/en/movie/{self.movie.id}/')
+        self.assertEqual(detail.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail.data['descriptions'], 'English description')
+
+
+@skipUnless(
+    connection.vendor == 'postgresql',
+    'Требуется PostgreSQL (запуск с POSTGRES_DB=...)',
+)
+class PostgreSQLIntegrationTest(TestCase):
+    """P2-12: ограничения и уникальность реально проверяются PostgreSQL."""
+
+    def setUp(self):
+        self.user = Profile.objects.create_user(
+            username='pguser', email='pg@test.com', password='pgpass123'
+        )
+        self.other = Profile.objects.create_user(
+            username='pgother', email='other@test.com', password='pgpass123'
+        )
+        self.movie = Movie.objects.create(
+            movie_name='PostgreSQL Movie', year=2024,
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='pg.jpg',
+        )
+
+    def test_database_backend_is_postgresql(self):
+        self.assertEqual(connection.vendor, 'postgresql')
+        self.assertIn('postgresql', connection.settings_dict['ENGINE'])
+
+    def test_case_insensitive_email_uniqueness(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Profile.objects.create_user(
+                username='pgduplicate', email='PG@TEST.COM', password='pgpass123'
+            )
+
+        first_empty = Profile.objects.create_user(
+            username='pgempty1', email='', password='pgpass123'
+        )
+        second_empty = Profile.objects.create_user(
+            username='pgempty2', email='', password='pgpass123'
+        )
+        self.assertNotEqual(first_empty.pk, second_empty.pk)
+
+    def test_rating_and_language_constraints(self):
+        root = Rating.objects.create(
+            user=self.user, movie=self.movie, stars=8, text='Корень'
+        )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Rating.objects.create(
+                user=self.other, movie=self.movie, stars=None, text='Без звёзд'
+            )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Rating.objects.create(
+                user=self.other, movie=self.movie, stars=0, text='Ноль'
+            )
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Rating.objects.create(
+                user=self.user, movie=self.movie, stars=7, text='Дубль'
+            )
+        reply = Rating.objects.create(
+            user=self.user, movie=self.movie, parent=root, text='Ответ'
+        )
+        self.assertIsNotNone(reply.pk)
+
+        MovieLanguage.objects.create(movie=self.movie, language='en')
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MovieLanguage.objects.create(movie=self.movie, language='en')
+
+
+@skipUnless(
+    connection.vendor == 'postgresql',
+    'Реальная конкурентность проверяется на PostgreSQL (POSTGRES_DB=...)',
+)
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class RealConcurrencyTest(TransactionTestCase):
+    """P2-12: реальные параллельные запросы на PostgreSQL без mock'ов IntegrityError."""
+
+    def setUp(self):
+        cache.clear()
+        self.user = Profile.objects.create_user(
+            username='concurrent', email='threads@test.com', password='racepass123'
+        )
+        self.movie = Movie.objects.create(
+            movie_name='Concurrent Movie', year=2024,
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='race.jpg',
+        )
+        refresh = RefreshToken.for_user(self.user)
+        self.access = str(refresh.access_token)
+
+    def _run_concurrent_posts(self, path, payloads, model, authenticated=True):
+        barrier = threading.Barrier(len(payloads), timeout=10)
+        original_save = model.save
+        results = []
+        errors = []
+
+        def synchronized_save(instance, *args, **kwargs):
+            barrier.wait()
+            return original_save(instance, *args, **kwargs)
+
+        def worker(payload):
+            try:
+                client = APIClient()
+                if authenticated:
+                    client.credentials(
+                        HTTP_AUTHORIZATION=f'Bearer {self.access}'
+                    )
+                response = client.post(path, payload, format='json')
+                results.append((response.status_code, response.data))
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        with patch.object(model, 'save', synchronized_save):
+            threads = [
+                threading.Thread(target=worker, args=(payload,))
+                for payload in payloads
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=30)
+
+        self.assertFalse(
+            any(thread.is_alive() for thread in threads),
+            'Потоки не завершились за 30 секунд',
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), len(payloads))
+        return results
+
+    def test_concurrent_root_rating_allows_only_one(self):
+        payload = {'movie': self.movie.id, 'stars': 9, 'text': 'Гонка'}
+        results = self._run_concurrent_posts(
+            '/en/rating/', [payload, payload], Rating
+        )
+        self.assertEqual(sorted(code for code, _ in results), [201, 400])
+        self.assertTrue(
+            any('movie' in data for code, data in results if code == 400)
+        )
+        self.assertEqual(
+            Rating.objects.filter(
+                user=self.user, movie=self.movie, parent__isnull=True
+            ).count(),
+            1,
+        )
+
+    def test_concurrent_favorite_creation_is_idempotent(self):
+        results = self._run_concurrent_posts(
+            '/en/favorite/', [{}, {}], Favorite
+        )
+        self.assertEqual(sorted(code for code, _ in results), [200, 201])
+        self.assertEqual(len({data['id'] for _, data in results}), 1)
+        self.assertEqual(Favorite.objects.filter(user=self.user).count(), 1)
+
+    def test_concurrent_registration_with_same_email_allows_one(self):
+        payloads = [
+            {
+                'username': 'race_email_one',
+                'email': 'Race@Example.com',
+                'password': 'strongpass123',
+            },
+            {
+                'username': 'race_email_two',
+                'email': 'race@example.com',
+                'password': 'strongpass123',
+            },
+        ]
+        results = self._run_concurrent_posts(
+            '/en/register/', payloads, Profile, authenticated=False
+        )
+        self.assertEqual(sorted(code for code, _ in results), [201, 400])
+        self.assertEqual(
+            Profile.objects.filter(email__iexact='race@example.com').count(),
+            1,
+        )
+
+
+REDIS_CACHE_ENABLED = (
+    django_settings.CACHES.get('default', {}).get('BACKEND')
+    == 'django.core.cache.backends.redis.RedisCache'
+)
+
+
+@skipUnless(REDIS_CACHE_ENABLED, 'Требуется живой Redis (REDIS_URL=...)')
+@override_settings(ROOT_URLCONF=ROOT_URLCONF)
+class LiveRedisTest(APITestCase):
+    """P2-12: кэш и throttle реально работают через Redis."""
+
+    def setUp(self):
+        self.redis = redis.Redis.from_url(
+            django_settings.REDIS_URL,
+            socket_connect_timeout=3,
+            socket_timeout=3,
+        )
+        self.addCleanup(self.redis.close)
+        self.assertEqual(self.redis.ping(), True)
+        self.user = Profile.objects.create_user(
+            username='redisuser', email='redis@test.com', password='redispass123'
+        )
+        self.movie = Movie.objects.create(
+            movie_name='Redis Movie', year=2024,
+            movie_time=100, descriptions='Описание',
+            movie_trailer='https://youtube.com/watch?v=1',
+            movie_image='redis.jpg',
+        )
+        refresh = RefreshToken.for_user(self.user)
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f'Bearer {refresh.access_token}'
+        )
+
+    def test_cache_roundtrip_is_stored_in_redis(self):
+        cache.set('p2-12-live-probe', 'ok', timeout=30)
+        key = caches['default'].make_key('p2-12-live-probe')
+        self.assertTrue(self.redis.exists(key))
+        self.assertGreater(self.redis.ttl(key), 0)
+        self.assertEqual(cache.get('p2-12-live-probe'), 'ok')
+        cache.delete('p2-12-live-probe')
+
+    def test_rating_throttle_counter_is_stored_in_redis(self):
+        payload = {'movie': self.movie.id, 'stars': 8, 'text': 'Лимит'}
+        with patch.object(
+            WriteScopedRateThrottle, 'THROTTLE_RATES', {'rating': '1/min'}
+        ):
+            first = self.client.post('/en/rating/', payload)
+            second = self.client.post('/en/rating/', payload)
+        self.assertEqual(first.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(
+            second.status_code, status.HTTP_429_TOO_MANY_REQUESTS
+        )
+        key = caches['default'].make_key(
+            f'throttle_rating_{self.user.pk}'
+        )
+        self.assertTrue(self.redis.exists(key))
+        self.assertGreater(self.redis.ttl(key), 0)

@@ -3,7 +3,7 @@ from datetime import date
 from django.utils import timezone
 from django_filters.rest_framework import FilterSet, filters
 
-from .models import Movie, Actor
+from .models import Actor, Movie
 
 
 def _shift_years(value, target_year):
@@ -40,7 +40,7 @@ class ActorFilter(FilterSet):
 
     class Meta:
         model = Actor
-        fields = []
+        fields: list[str] = []
 
     def _cutoff(self, years_ago):
         years_ago = int(years_ago)

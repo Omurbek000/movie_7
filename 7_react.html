@@ -451,7 +451,7 @@ function App() {
       <h1 className="main-title fade-in d1">Movie Platform API</h1>
       <p className="subtitle fade-in d2">Полнофункциональный REST API для платформы фильмов</p>
       <div className="stats-row fade-in d3">
-        <div className="stat-item"><div className="stat-number">170</div><div className="stat-label">Тестов</div></div>
+        <div className="stat-item"><div className="stat-number">186</div><div className="stat-label">Тестов</div></div>
         <div className="stat-item"><div className="stat-number">3</div><div className="stat-label">Языка</div></div>
         <div className="stat-item"><div className="stat-number">30+</div><div className="stat-label">Эндпоинтов</div></div>
         <div className="stat-item"><div className="stat-number">100%</div><div className="stat-label">REST API</div></div>
@@ -537,8 +537,14 @@ function App() {
       <h2 className="slide-title fade-in">Структура проекта</h2>
       <div className="code-block fade-in d1">
         <span style={{color:'#ff79c6'}}>movie_7/</span><br/>
+        ├── .github/workflows/ci.yml&nbsp;&nbsp;<span style={{color:'#6272a4'}}># CI: SQLite + PostgreSQL/Redis</span><br/>
         ├── .gitignore<br/>
+        ├── LICENSE&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># MIT</span><br/>
+        ├── pyproject.toml&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># ruff + mypy</span><br/>
         ├── requirements.txt<br/>
+        ├── requirements.lock&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># runtime, хэши</span><br/>
+        ├── requirements-dev.txt&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># dev-инструменты</span><br/>
+        ├── requirements-dev.lock&nbsp;&nbsp;<span style={{color:'#6272a4'}}># dev, хэши</span><br/>
         ├── README.md<br/>
         └── <span style={{color:'#ff79c6'}}>my_project/</span><br/>
         &nbsp;&nbsp;&nbsp;&nbsp;├── manage.py<br/>
@@ -559,7 +565,7 @@ function App() {
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── permissions.py&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Кастомные права</span><br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── translation.py&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># en/ru/ky</span><br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── validators.py&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Валидаторы загрузок</span><br/>
-        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── tests.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># 170 тестов</span><br/>
+        &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── tests.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># 186 тестов</span><br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└── migrations/<br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── 0001_initial.py<br/>
         &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├── 0004_*.py&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style={{color:'#6272a4'}}># Уникальность email</span><br/>
@@ -568,7 +574,7 @@ function App() {
       <div className="feature-grid" style={{marginTop:30}}>
         <div className="feature-card fade-in d2"><span className="feature-icon">🗂️</span><div className="feature-title">Модульная архитектура</div><div className="feature-desc">Чистое разделение на приложения</div></div>
         <div className="feature-card fade-in d3"><span className="feature-icon">🔧</span><div className="feature-title">DRY-принцип</div><div className="feature-desc">Переиспользуемые компоненты</div></div>
-        <div className="feature-card fade-in d4"><span className="feature-icon">📦</span><div className="feature-title">Готов к деплою</div><div className="feature-desc">.env, requirements, миграции</div></div>
+        <div className="feature-card fade-in d4"><span className="feature-icon">📦</span><div className="feature-title">Готов к деплою</div><div className="feature-desc">.env, lock-файлы с хэшами, миграции, CI (SQLite + PostgreSQL/Redis)</div></div>
       </div>
     </div>,
 
@@ -577,10 +583,10 @@ function App() {
       <h2 className="slide-title fade-in" style={{display:'inline-block'}}>Тестирование</h2>
       <p style={{color:'rgba(200,220,240,0.6)',marginBottom:30}} className="fade-in d1">Полное покрытие ключевых модулей</p>
       <div className="stats-row fade-in d2">
-        <div className="stat-item"><div className="stat-number">170</div><div className="stat-label">Всего тестов</div></div>
+        <div className="stat-item"><div className="stat-number">186</div><div className="stat-label">Всего тестов</div></div>
         <div className="stat-item"><div className="stat-number">13</div><div className="stat-label">ModelStrTest</div></div>
         <div className="stat-item"><div className="stat-number">29</div><div className="stat-label">Auth (JWT/OAuth/пароли)</div></div>
-        <div className="stat-item"><div className="stat-number">51</div><div className="stat-label">Movie & CRUD</div></div>
+        <div className="stat-item"><div className="stat-number">53</div><div className="stat-label">Movie & CRUD</div></div>
       </div>
       <div className="feature-grid" style={{marginTop:40,textAlign:'left'}}>
         <div className="feature-card fade-in d3"><span className="feature-icon">✅</span><div className="feature-title">ProContentTest — 7</div><div className="feature-desc">Pro/Simple ограничение контента</div></div>
@@ -590,15 +596,20 @@ function App() {
         <div className="feature-card fade-in d6"><span className="feature-icon">🎯</span><div className="feature-title">ActorAgeFilterTest — 2</div><div className="feature-desc">Фильтры по вычисляемому возрасту и 29 февраля</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">🧩</span><div className="feature-title">Model constraints — 6</div><div className="feature-desc">Языки фильма, обязательный кадр, Rating CheckConstraint, индекс History</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">⭐</span><div className="feature-title">RatingAPITest — 12</div><div className="feature-desc">Валидация звёзд и текста ответов, циклы, глубина и DB-ограничения</div></div>
+        <div className="feature-card fade-in d6"><span className="feature-icon">🏠</span><div className="feature-title">RootRedirectTest — 1</div><div className="feature-desc">Редирект с корня сайта на Swagger UI</div></div>
+        <div className="feature-card fade-in d6"><span className="feature-icon">🧭</span><div className="feature-title">MiddlewareOrderTest — 1</div><div className="feature-desc">LocaleMiddleware после Session и до Common</div></div>
+        <div className="feature-card fade-in d6"><span className="feature-icon">🛡️</span><div className="feature-title">SecuritySettingsTest — 3</div><div className="feature-desc">CORS/CSRF/proxy: безопасные production-дефолты и явные env-настройки</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">🔑</span><div className="feature-title">PasswordValidation — 1</div><div className="feature-desc">Слабые пароли отклоняются</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">📦</span><div className="feature-title">UploadLimitsTest — 12</div><div className="feature-desc">Лимиты размера, формата и разрешения изображений и видео</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">📧</span><div className="feature-title">SettingsFailFastTest — 6</div><div className="feature-desc">Email fail-fast в production</div></div>
         <div className="feature-card fade-in d6"><span className="feature-icon">⚡</span><div className="feature-title">NestedPaginationQueryTest — 5</div><div className="feature-desc">Пагинация вложенных списков и query-count тесты</div></div>
+        <div className="feature-card fade-in d7"><span className="feature-icon">🌍</span><div className="feature-title">LocalizationAPITest — 3</div><div className="feature-desc">/ru/ и /ky/: переводы контента и Content-Language</div></div>
+        <div className="feature-card fade-in d7"><span className="feature-icon">🐘</span><div className="feature-title">PostgreSQL + Redis — 8</div><div className="feature-desc">Constraints, реальные гонки, живой кэш и throttle</div></div>
       </div>
       <div className="code-block fade-in d7" style={{textAlign:'left',marginTop:30}}>
         <span style={{color:'#6272a4'}}># Запуск тестов</span><br/>
-        $ python manage.py test movie --verbosity=2<br/><br/>
-        <span style={{color:'#6272a4'}}># Результат: 170 tests passed ✅</span>
+        $ ruff check . && mypy . && python manage.py test movie --verbosity=2<br/><br/>
+        <span style={{color:'#6272a4'}}># CI: ruff + mypy чисто, 186 tests passed ✅ (PG+Redis), coverage 97%</span>
       </div>
       <p style={{marginTop:40,fontSize:'1.2rem',color:'#00d4ff'}} className="fade-in d7">🎬 Сделано с ❤️ для Movie Platform</p>
       <p style={{marginTop:10,fontSize:'0.9rem',color:'rgba(200,220,240,0.4)'}} className="fade-in d7">github.com/Omurbek000/movie_7</p>

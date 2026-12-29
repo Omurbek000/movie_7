@@ -11,9 +11,10 @@
 [![JWT](https://img.shields.io/badge/JWT-SimpleJWT-000000?style=for-the-badge&logo=jsonwebtokens&logoColor=white)](https://django-rest-framework-simplejwt.readthedocs.io/)
 [![Swagger](https://img.shields.io/badge/Swagger-UI-85EA2D?style=for-the-badge&logo=openapiinitiative&logoColor=black)](http://localhost:8000/en/docs/)
 
-[![Tests](https://img.shields.io/badge/Tests-170%20✅-44CC11?style=for-the-badge)](#-тесты)
+[![CI](https://github.com/Omurbek000/movie_7/actions/workflows/ci.yml/badge.svg)](https://github.com/Omurbek000/movie_7/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-186%20✅-44CC11?style=for-the-badge)](#-тесты)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](#)
+[![License](https://img.shields.io/badge/License-MIT-yellow?style=for-the-badge)](LICENSE)
 
 </div>
 
@@ -49,7 +50,7 @@
 | Функция | Описание |
 |---------|----------|
 | 🔑 **JWT Аутентификация** | Регистрация, вход, выход, blacklist токенов |
-| 🎭 **Соцсети** | Google, GitHub через django-allauth + обмен OAuth-сессии на JWT |
+| 🎭 **Соцсети** | Google/GitHub через django-allauth (HTML-вход + сессия), затем обмен сессии на JWT для API |
 | 🌍 **Мультиязычность** | 3 языка: English, Русский, Кыргызча |
 | 📄 **Swagger Docs** | Автоматическая документация API |
 | 🔍 **Фильтрация** | По жанру, году, стране, режиссёру, актёру |
@@ -79,8 +80,8 @@ python -m venv venv
 venv\Scripts\activate        # Windows
 # source venv/bin/activate   # Linux/Mac
 
-# Установка зависимостей
-pip install -r ../requirements.txt
+# Установка зависимостей (lock-файл с проверкой хэшей; включает dev-инструменты)
+pip install --require-hashes -r ../requirements-dev.lock
 ```
 
 ### 2. Настройка окружения
@@ -107,6 +108,7 @@ python manage.py runserver
 
 | Страница | URL |
 |----------|-----|
+| 🏠 Корень | http://localhost:8000/ → `/en/docs/` |
 | 🎬 API (EN) | http://localhost:8000/en/movie/ |
 | 📄 Swagger | http://localhost:8000/en/docs/ |
 | 🎛️ Admin | http://localhost:8000/en/admin/ |
@@ -114,6 +116,8 @@ python manage.py runserver
 ---
 
 ## 📡 API Эндпоинты
+
+> Корень сайта `/` отвечает `302` с редиректом на `/en/docs/`.
 
 ### Аутентификация
 
@@ -152,10 +156,11 @@ python manage.py runserver
 | Метод | URL | Описание | Авторизация |
 |-------|-----|----------|-------------|
 | `GET` | `/en/actor/` | Список актёров | ❌ |
-| `POST` | `/en/actor/` | Создать актёра | ✅ |
+| `POST` | `/en/actor/` | Создать актёра | staff |
 | `GET` | `/en/director/` | Список режиссёров | ❌ |
-| `POST` | `/en/director/` | Создать режиссёра | ✅ |
+| `POST` | `/en/director/` | Создать режиссёра | staff |
 
+> `staff` — только администратор (`is_staff`); запись в `/actor/`, `/director/`, `/genre/`, `/movie_language/`, `/moment/` (POST/PUT/PATCH/DELETE) доступна только staff.
 > При создании/обновлении передаётся дата рождения `actor_birth_date` / `director_birth_date` (`YYYY-MM-DD`).
 > Поля `actor_age` / `director_age` вычисляются из даты рождения на текущую дату и доступны только для чтения.
 > Дата рождения не может быть в будущем.
@@ -168,23 +173,44 @@ python manage.py runserver
 | `GET` | `/en/country/` | Страны |
 | `GET` | `/en/country/{id}/` | Страна + пагинированные фильмы (`?page=&page_size=`) |
 
-### Пользователь
+### Языки, видео и кадры
+
+| Метод | URL | Описание | Авторизация |
+|-------|-----|----------|-------------|
+| `GET` | `/en/movie_language/` | Языки и видео фильмов (Pro — только Pro/staff, signed URL) | ❌ |
+| `POST` | `/en/movie_language/` | Добавить язык/видео: `movie`, `language` (`en`/`ru`/`ky`), `video` | staff |
+| `PUT`/`PATCH`/`DELETE` | `/en/movie_language/{id}/` | Изменить/удалить язык/видео | staff |
+| `GET` | `/en/moment/` | Кадры фильмов (Pro — только Pro/staff, signed URL) | ❌ |
+| `POST` | `/en/moment/` | Добавить кадр: `movie`, обязательный `movie_moment` | staff |
+| `PUT`/`PATCH`/`DELETE` | `/en/moment/{id}/` | Изменить/удалить кадр | staff |
+
+> Язык уникален в пределах фильма (дубль → `400`). Для Pro-фильмов `video` и `movie_moment` возвращаются как signed URL.
+
+### Пользователь, избранное и история
 
 | Метод | URL | Описание | Авторизация |
 |-------|-----|----------|-------------|
 | `GET` | `/en/user/{id}/` | Мой профиль | ✅ |
 | `PATCH` | `/en/user/{id}/` | Обновить профиль | ✅ |
 | `POST` | `/en/rating/` | Оставить отзыв | ✅ |
-| `POST` | `/en/favorite/` | Добавить в избранное | ✅ |
-| `GET` | `/en/history/` | История просмотров | ✅ |
+| `GET` | `/en/favorite/` | Список избранного пользователя | ✅ |
+| `POST` | `/en/favorite/` | Получить/создать список избранного (идемпотентно) | ✅ |
+| `GET` | `/en/favorite_movie/` | Фильмы в избранном (Pro скрыты от Simple) | ✅ |
+| `POST` | `/en/favorite_movie/` | Добавить фильм (`movie`) в своё избранное | ✅ |
+| `PATCH`/`DELETE` | `/en/favorite_movie/{id}/` | Изменить/удалить свой избранный фильм | ✅ |
+| `GET` | `/en/history/` | История просмотров (Pro скрыты от Simple) | ✅ |
 
 > В `/en/rating/` корневая оценка требует `stars` от 1 до 10 (текст необязателен),
 > а ответ требует непустой `text`; `stars` у ответа можно не указывать.
+> `/en/favorite/` и `/en/favorite_movie/` всегда привязаны к текущему пользователю;
+> `favorite` в `/en/favorite_movie/` только для чтения, повторное добавление фильма → `400`.
 
 ---
 
 ## 🔐 Аутентификация
 
+> **API использует JWT** (`Authorization: Bearer <access>`). OAuth Google/GitHub — это отдельный HTML/сессионный вход через `django-allauth` (`/en/accounts/...`), а не JSON API; после входа JWT выдаёт `POST /en/token/social/`.
+>
 > `login` и `register` ограничены rate-limit'ом (`AUTH_THROTTLE_RATE`, по умолчанию `20/min`),
 > `password/change` и `password/reset*` — отдельным лимитом (`PASSWORD_THROTTLE_RATE`, `20/min`).
 > Write-запросы (`POST`/`PUT`/`PATCH`/`DELETE`) к `/rating/`, `/history/`, `/favorite*` и `/user/{id}/`
@@ -326,9 +352,9 @@ curl -X POST http://localhost:8000/en/password/reset/confirm/ \
 
 ## 🚀 Production
 
-1. В `.env`: `DEBUG=False`, надёжный `SECRET_KEY`, реальные `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`, `REDIS_URL` (обязателен для общего rate-limit между воркерами; без него старт с `DEBUG=False` падает с `ImproperlyConfigured`) и SMTP-параметры для писем (см. п. 7 — без них старт с `DEBUG=False` тоже невозможен). При необходимости скорректируйте лимиты загрузок: `MAX_IMAGE_UPLOAD_SIZE`, `MAX_IMAGE_WIDTH`, `MAX_IMAGE_HEIGHT`, `MAX_VIDEO_UPLOAD_SIZE`.
+1. В `.env`: `DEBUG=False`, надёжный `SECRET_KEY`, реальные `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS` (при `DEBUG=False` dev-origin'ы не подставляются — задайте origins фронтенда явно), `CSRF_TRUSTED_ORIGINS` (при необходимости, origins со схемой), `REDIS_URL` (обязателен для общего rate-limit между воркерами; без него старт с `DEBUG=False` падает с `ImproperlyConfigured`) и SMTP-параметры для писем (см. п. 7 — без них старт с `DEBUG=False` тоже невозможен). При необходимости скорректируйте лимиты загрузок: `MAX_IMAGE_UPLOAD_SIZE`, `MAX_IMAGE_WIDTH`, `MAX_IMAGE_HEIGHT`, `MAX_VIDEO_UPLOAD_SIZE`.
 2. PostgreSQL: задайте `POSTGRES_DB/USER/PASSWORD/HOST/PORT` (без `POSTGRES_DB` используется SQLite).
-3. `python manage.py migrate` и `python manage.py collectstatic --noinput`.
+3. Установите production-зависимости `pip install --require-hashes -r requirements.lock`, затем `python manage.py migrate` и `python manage.py collectstatic --noinput`.
 4. Запуск: `gunicorn my_project.wsgi:application` (WSGI-сервер).
 5. **Не отдавайте `media/` напрямую через nginx** — иначе Pro-видео/кадры утекут по прямым URL.
    Все запросы `/media/` должны проходить через Django. Для production включите
@@ -351,13 +377,19 @@ curl -X POST http://localhost:8000/en/password/reset/confirm/ \
    }
    ```
 
+   `proxy_set_header X-Forwarded-Proto $scheme;` должен быть на всех proxy-локациях:
+   nginx перезаписывает присланный клиентом заголовок, поэтому доверять
+   `SECURE_PROXY_SSL_HEADER` можно только за таким прокси.
+
    Без `X-Accel-Redirect` Django отдаёт файлы сам через `FileResponse` — проще, но медленнее.
    Signed URL для Pro-файлов живут `PROTECTED_MEDIA_URL_TTL` секунд (по умолчанию 3600).
    `client_max_body_size` отсекает слишком большие запросы на уровне nginx (`413`) ещё до Django;
    лимиты изображений/видео (размер, формат, разрешение) дополнительно проверяют валидаторы API и админки.
 6. HTTPS: `SECURE_SSL_REDIRECT=True`, `SESSION_COOKIE_SECURE=True`,
    `CSRF_COOKIE_SECURE=True`, `SECURE_HSTS_SECONDS=31536000` (включаются при `DEBUG=False`,
-   можно переопределить в env). За прокси — `USE_X_FORWARDED_PROTO=True`.
+   можно переопределить в env). `USE_X_FORWARDED_PROTO=True` включайте **только** за прокси,
+   который перезаписывает `X-Forwarded-Proto` (как `proxy_set_header X-Forwarded-Proto $scheme;`
+   в примере nginx выше): иначе клиент сможет подменить заголовок и обойти HTTPS-проверки.
 7. Email: при `DEBUG=False` `EMAIL_BACKEND` обязателен — без него, а также с `console`/`locmem`/`filebased`/`dummy` приложение падает на старте с `ImproperlyConfigured`. Для SMTP задайте:
    `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`, `EMAIL_HOST`, `DEFAULT_FROM_EMAIL`, при необходимости `EMAIL_PORT` (например, 587), `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS=True`.
    В `DEBUG=True` по умолчанию используется console-backend, письма выводятся в консоль.
@@ -474,6 +506,38 @@ GET /en/country/1/?page=2&page_size=5
 python manage.py test movie --verbosity=2
 ```
 
+Базовый прогон на SQLite + LocMem: **178 passed, 8 skipped** — интеграционные тесты
+PostgreSQL/Redis помечены `skipUnless`. Полный прогон (**186/186**) с PostgreSQL 16 и Redis 7:
+
+```bash
+POSTGRES_DB=movie_test POSTGRES_USER=postgres POSTGRES_PASSWORD=postgres \
+POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=5432 REDIS_URL=redis://127.0.0.1:6379/1 \
+python manage.py test movie --verbosity=2
+```
+
+### Линтеры и проверки
+
+```bash
+# из корня репозитория
+ruff check .
+
+# пересборка lock-файлов после изменения зависимостей
+python -m piptools compile --generate-hashes --strip-extras --output-file requirements.lock requirements.txt
+python -m piptools compile --generate-hashes --strip-extras --allow-unsafe --output-file requirements-dev.lock requirements-dev.txt
+
+# из my_project (используются .env или переменные окружения)
+mypy .
+python manage.py check
+python manage.py makemigrations --check --dry-run
+python manage.py spectacular --validate
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) на push в `main` и pull request запускает два job'а
+с установкой `requirements-dev.lock` через `--require-hashes`: `test` на SQLite + LocMem
+(`ruff`, `mypy`, Django-проверки, миграции, валидация OpenAPI, тесты) и `integration`
+с сервисами PostgreSQL 16 и Redis 7 — полные 186 тестов и покрытие
+(`coverage report --fail-under=95`).
+
 ### Покрытие
 
 | Класс | Тесты | Описание |
@@ -488,6 +552,7 @@ python manage.py test movie --verbosity=2
 | `PasswordChangeTest` | 5 | Смена пароля, валидация, отзыв refresh-токенов |
 | `PasswordResetTest` | 6 | Сброс пароля: письмо, uid/token, одноразовость, отзыв токенов |
 | `SettingsFailFastTest` | 6 | Production fail-fast: `EMAIL_BACKEND`, запрет dev-backends, SMTP-параметры |
+| `SecuritySettingsTest` | 3 | CORS/CSRF/proxy: безопасные production-дефолты и явные env-настройки |
 | `MovieAPITest` | 5 | CRUD фильмов, поиск, фильтры |
 | `CountryAPITest` | 2 | API стран |
 | `NestedPaginationQueryTest` | 5 | Пагинация вложенных фильмов/отзывов, query-count тесты, аннотации рейтинга в админке |
@@ -509,8 +574,14 @@ python manage.py test movie --verbosity=2
 | `YearFilterTest` | 4 | Фильтры по целочисленному году; формат `year` в списке и деталях |
 | `AgeComputationTest` | 4 | Дата рождения, вычисляемый возраст, read-only `age`, запрет будущей даты |
 | `ActorAgeFilterTest` | 2 | Фильтры возраста по дате рождения, включая 29 февраля |
+| `RootRedirectTest` | 1 | Редирект `/` → `/en/docs/` |
+| `MiddlewareOrderTest` | 1 | `LocaleMiddleware` после `SessionMiddleware` и до `CommonMiddleware` |
+| `LocalizationAPITest` | 3 | `/ru/` и `/ky/`: переводы контента и `Content-Language` |
+| `PostgreSQLIntegrationTest` | 3 | PostgreSQL: backend, case-insensitive email, Rating/MovieLanguage constraints (skip без `POSTGRES_DB`) |
+| `RealConcurrencyTest` | 3 | Реальные гонки на PostgreSQL: рейтинг, избранное, регистрация (skip без `POSTGRES_DB`) |
+| `LiveRedisTest` | 2 | Живой Redis: cache roundtrip и throttle-счётчик (skip без `REDIS_URL`) |
 
-**Итого: 170 тестов ✅** (покрытие ~97%)
+**Итого: 186 тестов ✅** (покрытие ~97% в полном прогоне PostgreSQL + Redis; на SQLite + LocMem — 178 passed, 8 skipped)
 
 ---
 
@@ -518,8 +589,14 @@ python manage.py test movie --verbosity=2
 
 ```
 movie_7/
+├── .github/workflows/ci.yml      # CI: ruff, mypy, SQLite + PostgreSQL/Redis coverage
 ├── .gitignore
-├── requirements.txt
+├── LICENSE                       # MIT
+├── pyproject.toml                # Конфигурация ruff и mypy
+├── requirements.txt              # Runtime-зависимости (верхний уровень)
+├── requirements.lock             # Runtime-lock с хэшами
+├── requirements-dev.txt          # Dev-инструменты (верхний уровень)
+├── requirements-dev.lock         # Lock с хэшами для разработки и CI
 ├── README.md
 ├── 7_react.html                  # Презентация (React + Three.js)
 └── my_project/
@@ -542,7 +619,7 @@ movie_7/
         ├── permissions.py        # Кастомные права
         ├── translation.py        # Переводы (en/ru/ky)
         ├── validators.py         # Валидаторы загрузок (изображения/видео)
-        ├── tests.py              # 170 тестов
+        ├── tests.py              # 186 тестов
         ├── apps.py
         └── migrations/
             ├── 0001_initial.py
@@ -566,8 +643,11 @@ movie_7/
 | Django | 5.2.20 | Web-фреймворк (LTS) |
 | DRF | 3.18.3 | REST API |
 | SimpleJWT | 5.5.1 | JWT-аутентификация |
-| django-allauth | 65.23.1 | Соцсети (Google, GitHub) |
+| django-allauth | 65.23.1 | Соцсети (Google, GitHub): HTML-вход и сессия |
+| django-cors-headers | 4.9.0 | CORS для запросов фронтенда |
 | django-filter | 26.2 | Фильтрация API |
+| django-phonenumber-field | 9.0.0 | Валидация телефонных номеров |
+| python-dotenv | 1.2.4 | Загрузка настроек из `.env` |
 | modeltranslation | 0.20.6 | Мультиязычность |
 | drf-spectacular | 0.30.0 | Swagger-документация |
 | Pillow | 13.0.0 | Загрузка и валидация изображений |
@@ -575,6 +655,10 @@ movie_7/
 | WhiteNoise | 6.12.0 | Раздача статики |
 | Gunicorn | 27.0.1 | WSGI-сервер |
 | redis | 8.2.1 | Общий кэш для rate-limit (RedisCache) |
+| Ruff | 0.17.8 | Линтер (dev) |
+| Mypy + django-stubs | 2.5.0 / 6.1.4 | Статическая типизация (dev) |
+| coverage | 7.18.0 | Покрытие тестами (dev) |
+| GitHub Actions | — | CI: lint, typecheck, SQLite + PostgreSQL/Redis тесты (`.github/workflows/ci.yml`) |
 
 ---
 

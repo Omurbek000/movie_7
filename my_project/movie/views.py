@@ -1,42 +1,66 @@
-from rest_framework import viewsets, generics, permissions, status
-from rest_framework.authentication import SessionAuthentication
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework.exceptions import ValidationError
-from rest_framework_simplejwt.authentication import JWTAuthentication
-from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.views import TokenObtainPairView
-from rest_framework.throttling import ScopedRateThrottle
+from typing import cast
+
 from django.conf import settings
-from django.db import IntegrityError, transaction
-from django.db.models import Avg, Count, Q
 from django.contrib.auth.tokens import default_token_generator
 from django.core.mail import send_mail
+from django.db import IntegrityError, transaction
+from django.db.models import Avg, Count, Q
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 from django_filters.rest_framework import DjangoFilterBackend
-from rest_framework.filters import OrderingFilter, SearchFilter
 from drf_spectacular.utils import extend_schema
+from rest_framework import generics, permissions, status, viewsets
+from rest_framework.authentication import SessionAuthentication
+from rest_framework.exceptions import ValidationError
+from rest_framework.filters import OrderingFilter, SearchFilter
+from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenObtainPairView
 
-from .models import (Profile, Country, Director, Actor, Genre, Movie,
-                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History)
-from .serializers import (UserSerializer, LoginSerializer, LogoutSerializer,
-                          SocialTokenSerializer, PasswordChangeSerializer,
-                          PasswordResetRequestSerializer,
-                          PasswordResetConfirmSerializer,
-                          ProfileSerializer, CountrySerializer,
-                          CountryDetailSerializer, DirectorSerializer,
-                          ActorSerializer, GenreSerializer, MovieListSerializer,
-                          MovieDetailSerializer, MovieLanguageSerializer,
-                          MomentsSerializer, RatingSerializer,
-                          FavoriteSerializer, FavoriteMovieSerializer,
-                          HistorySerializer)
-from .filter import MovieFilter, ActorFilter
+from .filter import ActorFilter, MovieFilter
+from .models import (
+    Actor,
+    Country,
+    Director,
+    Favorite,
+    FavoriteMovie,
+    Genre,
+    History,
+    Moments,
+    Movie,
+    MovieLanguage,
+    Profile,
+    Rating,
+)
 from .paginations import MoviePagination
-from .permissions import (CheckStatus, IsAdminOrReadOnly, IsOwnerOrReadOnly,
-                          has_pro_access)
+from .permissions import CheckStatus, IsAdminOrReadOnly, IsOwnerOrReadOnly, has_pro_access
+from .serializers import (
+    ActorSerializer,
+    CountryDetailSerializer,
+    CountrySerializer,
+    DirectorSerializer,
+    FavoriteMovieSerializer,
+    FavoriteSerializer,
+    GenreSerializer,
+    HistorySerializer,
+    LoginSerializer,
+    LogoutSerializer,
+    MomentsSerializer,
+    MovieDetailSerializer,
+    MovieLanguageSerializer,
+    MovieListSerializer,
+    PasswordChangeSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
+    ProfileSerializer,
+    RatingSerializer,
+    SocialTokenSerializer,
+    UserSerializer,
+)
 from .throttles import WriteScopedRateThrottle
-
 
 # ==================== АУТЕНТИФИКАЦИЯ ====================
 
@@ -57,7 +81,7 @@ class RegisterView(generics.CreateAPIView):
 class CustomLoginView(TokenObtainPairView):
     """POST /login — вход по username/password, возвращает access + refresh токены"""
     serializer_class = LoginSerializer
-    permission_classes = [permissions.AllowAny]
+    permission_classes = (permissions.AllowAny,)  # type: ignore[assignment]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = 'auth'
 
@@ -189,7 +213,8 @@ class ProfileViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
             return Profile.objects.none()
-        return Profile.objects.filter(id=self.request.user.id)
+        user = cast(Profile, self.request.user)
+        return Profile.objects.filter(id=user.id)
 
     def create(self, request, *args, **kwargs):
         return Response({'detail': 'Регистрация доступна только через /register/.'},
@@ -353,7 +378,8 @@ class FavoriteViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
             return Favorite.objects.none()
-        return Favorite.objects.filter(user=self.request.user)
+        user = cast(Profile, self.request.user)
+        return Favorite.objects.filter(user=user)
 
     def create(self, request, *args, **kwargs):
         favorite, created = get_or_create_favorite(request.user)
@@ -373,8 +399,9 @@ class FavoriteMovieViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
             return FavoriteMovie.objects.none()
+        user = cast(Profile, self.request.user)
         queryset = FavoriteMovie.objects.filter(
-            favorite__user=self.request.user
+            favorite__user=user
         ).select_related('movie')
         if not has_pro_access(self.request.user):
             queryset = queryset.filter(movie__status_movie='simple')
@@ -398,8 +425,9 @@ class HistoryViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         if getattr(self, 'swagger_fake_view', False):
             return History.objects.none()
+        user = cast(Profile, self.request.user)
         queryset = History.objects.filter(
-            user=self.request.user
+            user=user
         ).select_related('movie').prefetch_related('movie__country', 'movie__genre')
         if not has_pro_access(self.request.user):
             queryset = queryset.filter(movie__status_movie='simple')

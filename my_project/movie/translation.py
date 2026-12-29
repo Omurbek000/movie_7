@@ -1,5 +1,6 @@
 from modeltranslation.translator import TranslationOptions, register
-from .models import Director, Actor, Genre, Movie, Country
+
+from .models import Actor, Country, Director, Genre, Movie
 
 
 @register(Director)

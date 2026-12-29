@@ -1,13 +1,19 @@
+from typing import TYPE_CHECKING
+
 from django.contrib.auth.models import AbstractUser
+from django.core.validators import FileExtensionValidator, MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Avg, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 from phonenumber_field.modelfields import PhoneNumberField
-from django.core.validators import (FileExtensionValidator, MinValueValidator,
-                                    MaxValueValidator)
-from .validators import (ALLOWED_VIDEO_EXTENSIONS, validate_birth_date,
-                         validate_image_upload, validate_video_upload)
+
+from .validators import (
+    ALLOWED_VIDEO_EXTENSIONS,
+    validate_birth_date,
+    validate_image_upload,
+    validate_video_upload,
+)
 
 # Статусы пользователей и контента
 STATUS_CHOICES = (
@@ -59,6 +65,9 @@ class Profile(AbstractUser):
 
 class Country(models.Model):
     """Страна-продюсер фильма"""
+    if TYPE_CHECKING:
+        objects: models.Manager['Country']
+
     country_name = models.CharField(max_length=64, unique=True)
 
     class Meta:
@@ -70,6 +79,9 @@ class Country(models.Model):
 
 class Director(models.Model):
     """Режиссёр фильма"""
+    if TYPE_CHECKING:
+        objects: models.Manager['Director']
+
     director_name = models.CharField(max_length=64)
     director_bio = models.TextField()
     director_birth_date = models.DateField(validators=[validate_birth_date])
@@ -91,6 +103,9 @@ class Director(models.Model):
 
 class Actor(models.Model):
     """Актёр фильма"""
+    if TYPE_CHECKING:
+        objects: models.Manager['Actor']
+
     actor_name = models.CharField(max_length=64)
     actor_bio = models.TextField()
     actor_birth_date = models.DateField(validators=[validate_birth_date])
@@ -112,6 +127,9 @@ class Actor(models.Model):
 
 class Genre(models.Model):
     """Жанр фильма"""
+    if TYPE_CHECKING:
+        objects: models.Manager['Genre']
+
     genre_name = models.CharField(max_length=64, unique=True)
 
     class Meta:
@@ -123,6 +141,9 @@ class Genre(models.Model):
 
 class Movie(models.Model):
     """Фильм: название, год, страна, режиссёр, актёры, жанр, видео, рейтинг"""
+    if TYPE_CHECKING:
+        objects: models.Manager['Movie']
+
     movie_name = models.CharField(max_length=64)
     year = models.PositiveSmallIntegerField()
     country = models.ManyToManyField(Country, related_name='countries')

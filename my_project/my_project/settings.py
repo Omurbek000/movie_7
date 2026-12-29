@@ -3,9 +3,9 @@ Django settings for my_project project.
 
 Настройки читаются из переменных окружения / файла .env (пример: .env.example).
 """
+import os
 from datetime import timedelta
 from pathlib import Path
-import os
 
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
@@ -42,11 +42,17 @@ if DEBUG:
     ALLOWED_HOSTS += ['testserver']
 
 # CORS: фронт на отдельном origin (Vite/React).
+# Dev-origin'ы используются только при DEBUG=True; в production задайте env явно.
+DEFAULT_DEV_CORS_ORIGINS = (
+    'http://localhost:5173,http://127.0.0.1:5173,'
+    'http://localhost:3000,http://localhost:8080'
+)
 CORS_ALLOWED_ORIGINS = env_list(
     'CORS_ALLOWED_ORIGINS',
-    'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://localhost:8080',
+    DEFAULT_DEV_CORS_ORIGINS if DEBUG else '',
 )
 CORS_ALLOW_CREDENTIALS = env_bool('CORS_ALLOW_CREDENTIALS', False)
+CSRF_TRUSTED_ORIGINS = env_list('CSRF_TRUSTED_ORIGINS', '')
 
 
 # Application definition
@@ -79,12 +85,12 @@ MIDDLEWARE = [
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
+    'django.middleware.locale.LocaleMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
-    'django.middleware.locale.LocaleMiddleware',
     'allauth.account.middleware.AccountMiddleware',
 ]
 
@@ -127,7 +133,7 @@ else:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
+            'NAME': str(BASE_DIR / 'db.sqlite3'),
         }
     }
 
@@ -331,7 +337,8 @@ SECURE_HSTS_PRELOAD = env_bool('SECURE_HSTS_PRELOAD', not DEBUG)
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = 'DENY'
 
-if env_bool('USE_X_FORWARDED_PROTO', not DEBUG):
+# Доверять X-Forwarded-Proto можно только за прокси, который перезаписывает заголовок.
+if env_bool('USE_X_FORWARDED_PROTO', False):
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
 # Ограничение размера тела запроса (защита от простого DoS).

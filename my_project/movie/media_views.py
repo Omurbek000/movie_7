@@ -11,7 +11,7 @@ from django.http import FileResponse, Http404, HttpResponse
 from django.urls import re_path
 from django.views.decorators.http import require_safe
 
-from .models import MovieLanguage, Moments
+from .models import Moments, MovieLanguage
 from .permissions import has_pro_access
 
 PROTECTED_MEDIA_DIRS = ('movie_videos/', 'movie_moment/')
@@ -94,7 +94,7 @@ def protected_media(request, path):
         target = (root / normalized).resolve()
         target.relative_to(root)
     except (OSError, RuntimeError, ValueError):
-        raise Http404
+        raise Http404 from None
     if not target.is_file():
         raise Http404
 
@@ -105,18 +105,18 @@ def protected_media(request, path):
         prefix = getattr(
             settings, 'PROTECTED_MEDIA_ACCEL_PREFIX', '/__protected_media__/'
         ).rstrip('/') + '/'
-        response = HttpResponse(content_type=content_type)
-        response['X-Accel-Redirect'] = f'{prefix}{quote(normalized, safe="/")}'
-        response['Cache-Control'] = cache_control
-        return response
+        accel_response = HttpResponse(content_type=content_type)
+        accel_response['X-Accel-Redirect'] = f'{prefix}{quote(normalized, safe="/")}'
+        accel_response['Cache-Control'] = cache_control
+        return accel_response
 
     try:
         file_handle = open(target, 'rb')
     except OSError:
-        raise Http404
-    response = FileResponse(file_handle, content_type=content_type)
-    response['Cache-Control'] = cache_control
-    return response
+        raise Http404 from None
+    file_response = FileResponse(file_handle, content_type=content_type)
+    file_response['Cache-Control'] = cache_control
+    return file_response
 
 
 media_urlpatterns = [

@@ -1,24 +1,36 @@
-from rest_framework import serializers
-from drf_spectacular.utils import extend_schema_field
-from rest_framework_simplejwt.tokens import RefreshToken
-from rest_framework_simplejwt.exceptions import TokenError
-from rest_framework_simplejwt.token_blacklist.models import (
-    BlacklistedToken, OutstandingToken,
-)
 from django.contrib.auth import authenticate
-from django.db import IntegrityError, transaction
 from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.utils.encoding import force_bytes
-from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
-from .models import (Profile, Country, Director, Actor, Genre, Movie,
-                     MovieLanguage, Moments, Rating, Favorite, FavoriteMovie, History,
-                     MAX_RATING_DEPTH)
+from django.db import IntegrityError, transaction
+from django.utils.http import urlsafe_base64_decode
+from drf_spectacular.utils import extend_schema_field
+from rest_framework import serializers
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.token_blacklist.models import (
+    BlacklistedToken,
+    OutstandingToken,
+)
+from rest_framework_simplejwt.tokens import RefreshToken
+
 from .media_views import protected_media_url
+from .models import (
+    MAX_RATING_DEPTH,
+    Actor,
+    Country,
+    Director,
+    Favorite,
+    FavoriteMovie,
+    Genre,
+    History,
+    Moments,
+    Movie,
+    MovieLanguage,
+    Profile,
+    Rating,
+)
 from .paginations import MoviePagination
 from .permissions import has_pro_access
-
 
 # ==================== АУТЕНТИФИКАЦИЯ ====================
 
@@ -60,7 +72,7 @@ class UserSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 'Не удалось создать пользователя: username или email уже занят.'
-            )
+            ) from None
 
     def to_representation(self, instance):
         refresh = RefreshToken.for_user(instance)
@@ -116,7 +128,7 @@ class LogoutSerializer(serializers.Serializer):
         try:
             token = RefreshToken(data['refresh'])
         except TokenError:
-            raise serializers.ValidationError({'detail': 'Недействительный токен.'})
+            raise serializers.ValidationError({'detail': 'Недействительный токен.'}) from None
         request = self.context.get('request')
         if (request is not None
                 and str(token.get('user_id')) != str(request.user.id)):
@@ -125,7 +137,7 @@ class LogoutSerializer(serializers.Serializer):
             )
         return data
 
-    def save(self):
+    def save(self, **kwargs):
         token = RefreshToken(self.validated_data['refresh'])
         token.blacklist()
 
@@ -171,10 +183,10 @@ class PasswordChangeSerializer(serializers.Serializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError(
                 {'new_password': list(exc.messages)}
-            )
+            ) from None
         return attrs
 
-    def save(self):
+    def save(self, **kwargs):
         user = self.context['request'].user
         user.set_password(self.validated_data['new_password'])
         user.save(update_fields=['password'])
@@ -214,11 +226,11 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError(
                 {'new_password': list(exc.messages)}
-            )
+            ) from None
         attrs['user'] = user
         return attrs
 
-    def save(self):
+    def save(self, **kwargs):
         user = self.validated_data['user']
         user.set_password(self.validated_data['new_password'])
         user.save(update_fields=['password'])
@@ -247,10 +259,10 @@ class ProfileSerializer(serializers.ModelSerializer):
             if 'email' in validated_data:
                 raise serializers.ValidationError(
                     {'email': 'Пользователь с таким email уже существует.'}
-                )
+                ) from None
             raise serializers.ValidationError(
                 {'username': 'Пользователь с таким username уже существует.'}
-            )
+            ) from None
 
 
 class ProfileSimpleSerializer(serializers.ModelSerializer):
@@ -389,7 +401,7 @@ class RatingSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 {'movie': 'Вы уже оценили этот фильм.'}
-            )
+            ) from None
 
     def update(self, instance, validated_data):
         try:
@@ -398,7 +410,7 @@ class RatingSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 {'movie': 'Вы уже оценили этот фильм.'}
-            )
+            ) from None
 
 
 class PaginatedRatingSerializer(serializers.Serializer):
@@ -416,7 +428,7 @@ class MovieLanguageSerializer(serializers.ModelSerializer):
     class Meta:
         model = MovieLanguage
         fields = ['id', 'movie', 'language', 'video']
-        validators = []
+        validators: list[object] = []
 
     def validate(self, attrs):
         movie = attrs.get('movie', getattr(self.instance, 'movie', None))
@@ -440,7 +452,7 @@ class MovieLanguageSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 {'language': 'Для этого фильма этот язык уже указан.'}
-            )
+            ) from None
 
     def update(self, instance, validated_data):
         try:
@@ -449,7 +461,7 @@ class MovieLanguageSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 {'language': 'Для этого фильма этот язык уже указан.'}
-            )
+            ) from None
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -516,7 +528,7 @@ class MovieDetailSerializer(serializers.ModelSerializer):
         request = self.context['request']
         ratings = obj.ratings.select_related('user')
         paginator = MoviePagination()
-        page = paginator.paginate_queryset(
+        page: list[Rating] | None = paginator.paginate_queryset(
             ratings, request, view=self.context.get('view')
         )
         serializer = RatingSerializer(page, many=True, context=self.context)
@@ -547,7 +559,7 @@ class CountryDetailSerializer(serializers.ModelSerializer):
             movies = movies.filter(status_movie='simple')
         movies = movies.prefetch_related('country', 'genre')
         paginator = MoviePagination()
-        page = paginator.paginate_queryset(
+        page: list[Movie] | None = paginator.paginate_queryset(
             movies, request, view=self.context.get('view')
         )
         serializer = MovieListSerializer(page, many=True, context=self.context)
@@ -600,7 +612,7 @@ class FavoriteMovieSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 {'movie': 'Этот фильм уже в избранном.'}
-            )
+            ) from None
 
     def update(self, instance, validated_data):
         try:
@@ -609,7 +621,7 @@ class FavoriteMovieSerializer(serializers.ModelSerializer):
         except IntegrityError:
             raise serializers.ValidationError(
                 {'movie': 'Этот фильм уже в избранном.'}
-            )
+            ) from None
 
 
 # ==================== ИСТОРИЯ ====================

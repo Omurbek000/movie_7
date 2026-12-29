@@ -1,9 +1,9 @@
 import os
 
-from PIL import Image, UnidentifiedImageError
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.utils import timezone
+from PIL import Image, UnidentifiedImageError
 
 ALLOWED_IMAGE_FORMATS = ('JPEG', 'PNG', 'WEBP')
 IMAGE_FORMAT_EXTENSIONS = {
@@ -38,7 +38,7 @@ def validate_image_upload(file):
             image.verify()
     except (UnidentifiedImageError, OSError, ValueError,
             Image.DecompressionBombError):
-        raise ValidationError('Файл не является корректным изображением.')
+        raise ValidationError('Файл не является корректным изображением.') from None
     finally:
         file.seek(0)
 
